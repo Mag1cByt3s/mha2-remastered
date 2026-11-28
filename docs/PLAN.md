@@ -183,3 +183,84 @@ smoke tests (load save, walk rooms) need runtime-level input injection._
 - [ ] Follow-up: "hold each line until clicked" requires reverse engineering the dialog timer.
 
 _Translation layer intentionally deferred._
+
+---
+
+## Phase E — Runtime Audit (2026-11-28), sorted by severity
+
+Line-by-line review of `runtime/` core layers (guest memory/heap, guest sync, CPU/ALU/x87
+helpers, kernel32, DirectSound, AVI/DirectShow, HD asset loading, game patches); renderer,
+DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
+
+### High — audible / visible to players
+
+#### E1. Audio limiter discontinuity (`runtime/win32_dsound.c`)
+- [x] The "soft clipper" passed samples through unchanged up to |x| = 0.85, then switched to
+      `tanhf(x)`: `tanh(0.85) ≈ 0.69`, so the output jumped by ~0.16 at the threshold.
+      Loud mixes (several buffers + EQ shelves + reverb) crackled instead of limiting.
+- [x] Fix: header-only `runtime/audio_limiter.h` `audio_soft_limit()`, continuous soft knee
+      `t + (1-t)·tanh((|x|-t)/(1-t))` (slope 1 at the knee, saturates at ±1.0).
+- [x] Verified: `tests/test_audio_limiter.c` (`make test`): identity below the knee, odd,
+      monotonic, bounded, max output step = input step over [-8, 8] in 2⁻¹⁶ steps; the same
+      test fails on the old curve (0.850 → 0.691 drop at the knee);
+      `tools/regress.sh --strict-mem` 16/16 passed.
+
+#### E2. HD cutscenes decode single-threaded on Core 0 (`runtime/win32_avi.c`)
+- [ ] `AVCodecContext.thread_count` defaults to 1, and FFmpeg worker threads would inherit the
+      guest Core-0 pin anyway. Measured on `mha2il.mp4` (3200×2400 H.264, 200 frames):
+      4.86 s single-threaded (≈41 fps, 1.6× real time on a fast desktop core) vs 0.56 s threaded.
+      Slower CPUs (Steam Deck) cannot hold 25 fps.
+      Fix: `thread_count = 0`, temporarily unpin around `avcodec_open2()` and re-pin afterwards.
+- [ ] `dshow_step_playback()` runs `sws_scale` (Lanczos → RGB24) for every frame it catches up
+      through; convert only the frame that is presented.
+
+#### E3. Three divergent CP1252 → UTF-8 converters
+- [ ] `win32_user_gdi.c` `cp1252_to_utf8()` (GDI `TextOutA`) lacks 0x82 `‚`, 0x85 `…`,
+      0x91/0x92 `‘ ’`; `win32_ddraw.c` `font_cp1252_to_utf8()` lacks 0x82; `game_patches.c`
+      `hs_cp1252_to_utf8()` has the most entries. A `’` in German text becomes a C1 control
+      character in the HD vector text. Fix: one shared helper with the full Windows-1252 table.
+
+### Medium — stalls, latent correctness
+
+#### E4. Room-change stall on the GL thread (`runtime/hd_assets.c`, `runtime/gl_renderer.c`)
+- [ ] On a `bg_cache_acquire()` miss the 4K background is decoded synchronously on the GL
+      thread, mipmapped, and the `_wide` sibling is decoded + vertically flipped on the CPU too.
+      The pre-decoder thread only handles sprites. The decoded CPU copy (`g_cached_img`, ~64 MB)
+      is kept after upload. Fix: pre-decode backgrounds off-thread, flip via UVs, drop the CPU copy.
+
+#### E5. Critical-section pool exhaustion is silent (`runtime/win32_kernel.c`)
+- [ ] `get_or_init_cs()` returns NULL once 1023 slots are used (objects freed without
+      `DeleteCriticalSection` leak a slot), and Enter/Leave then silently become no-ops.
+      Fix: growable pool, or at least a one-time loud warning.
+
+#### E6. `rep movsb/movsd` use `memmove` (`runtime/cpu.h`)
+- [ ] For overlapping forward copies (`0 < edi - esi < n`) x86 replicates the pattern
+      (LZ-style back-references); `memmove` does not. Fix: overlap check → element loop.
+
+### Low — performance polish & hardening
+
+#### E7. Per-draw `glGetUniformLocation` (`runtime/gl_renderer.c`)
+- [ ] 91 call sites, 5 string lookups per sprite quad. Cache locations once after linking.
+
+#### E8. `rep stosd/stosw` scalar loops (`runtime/cpu.h`)
+- [ ] 114 lifted call sites (the game's `memset`); writes through `g_mem` force reloads of
+      `c->edi/ecx/df` every iteration. Fix: forward fast path on locals (vectorizable).
+
+#### E9. Denormals on the audio thread (`runtime/win32_dsound.c`)
+- [ ] Reverb comb/allpass and biquad states decay into denormals after loud → silent
+      transitions. Fix: set FTZ/DAZ (MXCSR) once in the audio callback.
+
+#### E10. Monotonic waits (`runtime/win32_kernel.c`)
+- [ ] `make_abs_timeout()` uses `CLOCK_REALTIME`; NTP/clock changes stretch or cut guest
+      `WaitForSingleObject` timeouts. Fix: condvars with `CLOCK_MONOTONIC`.
+
+#### E11. `SetFilePointer` sign extension (`runtime/win32_kernel.c`)
+- [ ] With `lpDistanceToMoveHigh` set, the low dword is sign-extended before OR-ing the high
+      dword. Harmless for this game's files, but wrong. Fix: `(uint32_t)dist | high << 32`.
+
+#### E12. `fpu_save`/`fpu_rstor` use doubles (`runtime/cpu.h`)
+- [ ] Stores ST(i) as 64-bit doubles in a custom layout instead of the 80-bit FSAVE layout
+      (offset 28 + i·10); one call site. Fix: `mem_wf80`/`mem_rf80`.
+
+#### E13. `DSBLOCK_FROMWRITECURSOR` (`runtime/win32_dsound.c`)
+- [ ] `Lock()` uses the play cursor instead of the reported write cursor (play + 2048).

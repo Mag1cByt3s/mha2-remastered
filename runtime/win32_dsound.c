@@ -1,6 +1,7 @@
 #include "runtime.h"
 #include "gl_renderer.h"
 #include "imports.h"
+#include "audio_limiter.h"
 #include <pthread.h>
 
 typedef struct DSoundData {
@@ -307,11 +308,8 @@ static void SDLCALL dsound_audio_callback(void *userdata, Uint8 *stream, int len
             dr = dr * (1.0f - rev_wet * 0.35f) + wr * rev_wet;
         }
 
-        /* Gentle soft-clipping limiter */
-        if (dl > 0.85f || dl < -0.85f) dl = tanhf(dl);
-        if (dr > 0.85f || dr < -0.85f) dr = tanhf(dr);
-        out[f * 2 + 0] = dl;
-        out[f * 2 + 1] = dr;
+        out[f * 2 + 0] = audio_soft_limit(dl);
+        out[f * 2 + 1] = audio_soft_limit(dr);
     }
 }
 

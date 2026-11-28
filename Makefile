@@ -87,7 +87,7 @@ $(TARGET): $(RT_OBJS) $(GEN_OBJS)
 	@echo "Built native Linux static recompilation: ./$(TARGET)"
 
 # Standalone runtime unit/stress tests (no SDL, no recomp/gen/ required)
-TESTS := $(BUILD_DIR)/test_guest_sync $(BUILD_DIR)/test_guest_mem $(BUILD_DIR)/test_cpu_semantics $(BUILD_DIR)/test_input_bindings $(BUILD_DIR)/test_text_wrap
+TESTS := $(BUILD_DIR)/test_guest_sync $(BUILD_DIR)/test_guest_mem $(BUILD_DIR)/test_cpu_semantics $(BUILD_DIR)/test_input_bindings $(BUILD_DIR)/test_text_wrap $(BUILD_DIR)/test_audio_limiter
 TEST_CFLAGS := -O2 -g -Wall -Wextra -Iruntime
 
 test: $(TESTS)
@@ -112,6 +112,9 @@ $(BUILD_DIR)/test_input_bindings: tests/test_input_bindings.c runtime/input_bind
 
 $(BUILD_DIR)/test_text_wrap: tests/test_text_wrap.c runtime/text_wrap.c runtime/text_wrap.h | $(BUILD_DIR)
 	$(CC) $(TEST_CFLAGS) $(SDL_CFLAGS) tests/test_text_wrap.c runtime/text_wrap.c -o $@ $(SDL_LIBS)
+
+$(BUILD_DIR)/test_audio_limiter: tests/test_audio_limiter.c runtime/audio_limiter.h | $(BUILD_DIR)
+	$(CC) $(TEST_CFLAGS) tests/test_audio_limiter.c -o $@ -lm
 
 clean:
 	rm -rf $(BUILD_DIR) $(TARGET)
