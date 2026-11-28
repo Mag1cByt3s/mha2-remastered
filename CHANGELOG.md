@@ -4,6 +4,17 @@ All notable changes to the **Moorhuhn Adventure 2: Der Fluch des Goldes — Nati
 
 ---
 
+## [v5.6.2 — Clean Audio Limiter, Multi-Core HD Cutscenes, Complete Windows-1252 Text] (2026-11-29)
+
+### Fixes
+- **Crackling in Loud Scenes**: the master output limiter left the sound untouched up to 85 % of full scale and then switched to a `tanh` curve that starts lower, so the signal dropped from 0.85 to 0.69 the moment it crossed the threshold. Loud mixes (several sounds at once, EQ or reverb on) could crackle instead of being limited. The limiter now has a smooth knee: quiet and normal audio is bit-for-bit unchanged, louder peaks are compressed without a jump (`runtime/audio_limiter.h`, tested in `tests/test_audio_limiter.c`).
+- **Complete Windows-1252 Text Conversion**: three separate converters turned the game's text into Unicode, each with a different, incomplete list of special characters; the one behind `TextOutA` had no `’`, `‚` or `…`. All text paths now share one complete table (`runtime/cp1252.h`, checked against glibc for all 256 bytes), including `MultiByteToWideChar`/`WideCharToMultiByte`. Typing `€` or `’` into a savegame name now works instead of being dropped.
+
+### Improvements
+- **HD Cutscenes Decoded on All CPU Cores**: the 3200×2400 HD cutscenes were decoded on a single thread that shares CPU 0 with the game. That took 29 ms of each 40 ms frame on a fast desktop CPU, which left slower CPUs such as the Steam Deck's little or no headroom. Decoding now runs multi-threaded on all cores while the game's own threads stay on CPU 0, and only frames that are actually shown are converted to RGB: **2 ms per frame** on the game thread, every frame shown. Each video now logs a one-line summary (`[AVI] Closed …`: frames decoded/shown, decode time, frames behind) for bug reports.
+
+---
+
 ## [v5.6.1 — Blurry Chest & Door After the Explosion, Permanent Reader Hint] (2026-11-28)
 
 ### Fixes

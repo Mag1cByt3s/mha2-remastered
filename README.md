@@ -105,7 +105,7 @@ Ein vollständiger **eigenständiger x86-32-zu-Linux-x86_64 Static Recompiler** 
   - Float32-48-kHz-Mixer mit Catmull-Rom-Resampling, knackfreien Lautstärkerampen, Burghall (`Subtle Castle` / `Rich Hall`) und Mastering-EQ mit Stereoverbreiterung (`Warm Remaster` / `Studio Crisp`) im `F1`-Menü; Lautstärke über `F7`/`F8`/`F9`.
 
 - **Remastered FMV-Zwischensequenzen** ([runtime/win32_avi.c](runtime/win32_avi.c), [tools/remaster_videos_4k.py](tools/remaster_videos_4k.py)):
-  - Echtzeit-GPU-Deblocking, Anti-Ringing und Schärfung für die Original-Videos von 2005 sowie automatischer Austausch durch optionale HD-Cutscenes (MP4/MKV/WebM, bis `3200×2400`) aus `hd_assets/videos/`. Der Ton kommt wie im Original aus dem Spiel, das Bild läuft im Takt der Echtzeit mit.
+  - Echtzeit-GPU-Deblocking, Anti-Ringing und Schärfung für die Original-Videos von 2005 sowie automatischer Austausch durch optionale HD-Cutscenes (MP4/MKV/WebM, bis `3200×2400`) aus `hd_assets/videos/`. Der Ton kommt wie im Original aus dem Spiel, das Bild läuft im Takt der Echtzeit mit. Die HD-Videos werden auf allen CPU-Kernen dekodiert.
 
 - **Komfortfunktionen**:
   - **Hotspot-Hervorhebung** (`Leertaste`/`H` halten): markiert alle anklickbaren Objekte direkt aus dem Szenengraphen des Spiels, auch in Räumen und Minispielen mit eigener Logik.
@@ -436,7 +436,7 @@ A full **standalone x86-32 to native Linux x86_64 static recompiler** and **mode
   - Float32 48 kHz mixer with Catmull-Rom resampling, pop-free gain ramps, castle reverb (`Subtle Castle` / `Rich Hall`) and mastering EQ with stereo widening (`Warm Remaster` / `Studio Crisp`) in the `F1` menu; volume on `F7`/`F8`/`F9`.
 
 - **Remastered FMV Cutscenes** ([runtime/win32_avi.c](runtime/win32_avi.c), [tools/remaster_videos_4k.py](tools/remaster_videos_4k.py)):
-  - Real-time GPU deblocking + anti-ringing + sharpening for the original 2005 videos, plus automatic drop-in replacement by optional HD cutscenes (MP4/MKV/WebM, up to `3200×2400`) from `hd_assets/videos/`. As in the original, the game plays the soundtrack itself; the picture follows real time.
+  - Real-time GPU deblocking + anti-ringing + sharpening for the original 2005 videos, plus automatic drop-in replacement by optional HD cutscenes (MP4/MKV/WebM, up to `3200×2400`) from `hd_assets/videos/`. As in the original, the game plays the soundtrack itself; the picture follows real time. HD videos are decoded on all CPU cores.
 
 - **Quality of Life**:
   - **Hotspot highlighter** (hold `Space`/`H`): marks every clickable object straight from the game's scene graph, including rooms and minigames with custom logic.
