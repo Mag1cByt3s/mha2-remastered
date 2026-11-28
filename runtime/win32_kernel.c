@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #endif
 #include "runtime.h"
+#include "cp1252.h"
 #include "gl_renderer.h"
 #include "hd_assets.h"
 #include "imports.h"
@@ -1271,7 +1272,7 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
             int32_t n = (src_len < 0) ? (int32_t)strlen((const char *)s) + 1 : src_len;
             if (dst_len == 0) { stdcall_ret(c, 6, (uint32_t)n); return 1; }
             int32_t m = n < dst_len ? n : dst_len;
-            for (int32_t i = 0; i < m; i++) mem_w16(dst_va + (uint32_t)i * 2u, s[i]);
+            for (int32_t i = 0; i < m; i++) mem_w16(dst_va + (uint32_t)i * 2u, (uint16_t)cp1252_to_codepoint(s[i]));
             stdcall_ret(c, 6, (uint32_t)m); return 1;
         }
         case IMP_KERNEL32_DLL_WideCharToMultiByte: {
@@ -1288,8 +1289,8 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
             if (dst_len == 0) { stdcall_ret(c, 8, (uint32_t)n); return 1; }
             int32_t m = n < dst_len ? n : dst_len;
             for (int32_t i = 0; i < m; i++) {
-                uint16_t ch = mem_r16(src_va + (uint32_t)i * 2u);
-                mem_w8(dst_va + (uint32_t)i, ch < 256 ? (uint8_t)ch : '?');
+                int b = cp1252_from_codepoint(mem_r16(src_va + (uint32_t)i * 2u));
+                mem_w8(dst_va + (uint32_t)i, b >= 0 ? (uint8_t)b : (uint8_t)'?');
             }
             stdcall_ret(c, 8, (uint32_t)m); return 1;
         }

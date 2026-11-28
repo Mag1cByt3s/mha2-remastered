@@ -206,19 +206,36 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
       `tools/regress.sh --strict-mem` 16/16 passed.
 
 #### E2. HD cutscenes decode single-threaded on Core 0 (`runtime/win32_avi.c`)
-- [ ] `AVCodecContext.thread_count` defaults to 1, and FFmpeg worker threads would inherit the
-      guest Core-0 pin anyway. Measured on `mha2il.mp4` (3200×2400 H.264, 200 frames):
+- [x] `AVCodecContext.thread_count` defaulted to 1, and FFmpeg worker threads would inherit the
+      guest Core-0 pin anyway. Benchmark on `mha2il.mp4` (3200×2400 H.264, 200 frames):
       4.86 s single-threaded (≈41 fps, 1.6× real time on a fast desktop core) vs 0.56 s threaded.
-      Slower CPUs (Steam Deck) cannot hold 25 fps.
-      Fix: `thread_count = 0`, temporarily unpin around `avcodec_open2()` and re-pin afterwards.
-- [ ] `dshow_step_playback()` runs `sws_scale` (Lanczos → RGB24) for every frame it catches up
-      through; convert only the frame that is presented.
+- [x] Fix: `thread_count = 0`; the guest thread unpins around `avcodec_open2()` (decoder threads
+      are created there) and re-pins with the new `runtime_repin_current_thread()` (`main.c`).
+      Frame 0 is decoded in `ff_open()` so the decoder's start-up latency is paid before the
+      game starts its playback clock.
+- [x] Only presented frames are converted to RGB (`ff_frame_rgb()`, both the AVIFile/DrawDib and
+      the DirectShow path); decoding goes into a scratch frame because `avcodec_receive_frame()`
+      unrefs its output even on EOF.
+- [x] Each video now logs `[AVI] Closed '<name>': N decoded, M presented, X ms/frame decode,
+      max lag K frames` (useful in player bug reports).
+- [x] Verified (15 s of the HD intro, headless replay): guest-thread decode+convert
+      **29.4 → 2.0 ms/frame**, 375/375 frames presented, no skipped frames; `/proc` shows the 16
+      `av:h264:df*` threads on all cores and the 4 guest threads still on CPU 0.
+      (The intro uses AVIFile + DrawDibDraw, not DirectShow.)
 
 #### E3. Three divergent CP1252 → UTF-8 converters
-- [ ] `win32_user_gdi.c` `cp1252_to_utf8()` (GDI `TextOutA`) lacks 0x82 `‚`, 0x85 `…`,
-      0x91/0x92 `‘ ’`; `win32_ddraw.c` `font_cp1252_to_utf8()` lacks 0x82; `game_patches.c`
-      `hs_cp1252_to_utf8()` has the most entries. A `’` in German text becomes a C1 control
-      character in the HD vector text. Fix: one shared helper with the full Windows-1252 table.
+- [x] `win32_user_gdi.c` `cp1252_to_utf8()` (GDI `TextOutA`) lacked 0x82 `‚`, 0x85 `…`,
+      0x91/0x92 `‘ ’`; `win32_ddraw.c` `font_cp1252_to_utf8()` lacked 0x82; `game_patches.c`
+      `hs_cp1252_to_utf8()` differed again. A `’` became a C1 control character in the HD text.
+- [x] Fix: header-only `runtime/cp1252.h` (complete Windows-1252 table + UTF-8 encoder) used by
+      all three. The same table now drives `MultiByteToWideChar`/`WideCharToMultiByte` (they
+      mapped 0x80–0x9F to C1 controls) and `win32_input_text()` (typed `€`/`’`, 3-byte UTF-8,
+      were dropped; C1 code points are no longer passed to the game).
+- [x] Verified: `tests/test_cp1252.c` (`make test`): all 251 defined bytes identical to glibc
+      iconv `CP1252`, the 5 undefined ones rejected there, byte ↔ code point round trip.
+- [x] Measured impact (text strings in the 115 extracted `._dat` scripts): the game only uses
+      `–` 0x96 (176×) and `’` 0x92 (1×, "gibt’s"); the dialog font path already handled both, so
+      the visible effect is limited to `TextOutA` strings and typed input — lower than estimated.
 
 ### Medium — stalls, latent correctness
 
@@ -264,3 +281,12 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
 
 #### E13. `DSBLOCK_FROMWRITECURSOR` (`runtime/win32_dsound.c`)
 - [ ] `Lock()` uses the play cursor instead of the reported write cursor (play + 2048).
+
+#### E14. Replay flake: main-menu click after `quicksave` (`tests/replay/smoke_newgame.rec`)
+- [ ] Found while verifying E2/E3: in `tools/regress.sh` runs where `smoke_newgame` follows
+      `quicksave`, its first main-menu click (line 14, `click 60 553`) is sometimes ignored and the
+      wait for `x/006` times out. Reproduced 2/2 with the **pre-E2 binary** (`4634fae`) and the
+      current one under the same conditions, so it predates this audit; it showed up while another
+      game (Steam + GameMode, `libgamemodeauto` preload) was running, and `smoke_newgame` alone
+      passed 9/9. Next step: log hover/press delivery in `input_replay.c` around the click and
+      check whether the game's menu drops the press under CPU-0 contention.

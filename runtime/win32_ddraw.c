@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "cp1252.h"
 #include "gl_renderer.h"
 #include "hd_assets.h"
 #include "imports.h"
@@ -2114,28 +2115,7 @@ static void font_cp1252_to_utf8(const uint8_t *src, int len, char *dst, size_t d
     for (int i = s0; i < s1 && j + 4 < dst_sz; i++) {
         uint8_t ch = src[i];
         if (ch == 0) break;
-        if (ch < 0x80u) {
-            dst[j++] = (char)ch;
-        } else {
-            uint32_t cp = ch;
-            if (ch == 0x80u) cp = 0x20ACu;
-            else if (ch == 0x84u) cp = 0x201Eu;
-            else if (ch == 0x85u) cp = 0x2026u;
-            else if (ch == 0x91u) cp = 0x2018u;
-            else if (ch == 0x92u) cp = 0x2019u;
-            else if (ch == 0x93u) cp = 0x201Cu;
-            else if (ch == 0x94u) cp = 0x201Du;
-            else if (ch == 0x96u) cp = 0x2013u;
-            else if (ch == 0x97u) cp = 0x2014u;
-            if (cp < 0x800u) {
-                dst[j++] = (char)(0xC0u | (cp >> 6));
-                dst[j++] = (char)(0x80u | (cp & 0x3Fu));
-            } else {
-                dst[j++] = (char)(0xE0u | (cp >> 12));
-                dst[j++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-                dst[j++] = (char)(0x80u | (cp & 0x3Fu));
-            }
-        }
+        j += cp1252_put_utf8(ch, dst + j);
     }
     dst[j] = '\0';
 }

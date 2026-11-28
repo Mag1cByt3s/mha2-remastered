@@ -1,4 +1,5 @@
 #include "runtime.h"
+#include "cp1252.h"
 #include "input_replay.h"
 #include "input_bindings.h"
 #include "gl_renderer.h"
@@ -241,19 +242,22 @@ void win32_input_mouse_button(float fx, float fy, int button, int down) {
     input_replay_record_mouse(g_mouse_fx, g_mouse_fy, button, down);
 }
 
-/* UTF-8 text -> WM_CHAR (Latin-1 range, as the 2005 game expects) */
+/* UTF-8 text -> WM_CHAR in the game's ANSI code page (Windows-1252, runtime/cp1252.h) */
 void win32_input_text(const char *utf8) {
     const uint8_t *p = (const uint8_t *)utf8;
     while (p && *p) {
         uint32_t cp = 0;
         if (*p < 0x80) { cp = *p++; }
-        else if ((*p & 0xE0) == 0xC0 && p[1]) {
+        else if ((*p & 0xE0) == 0xC0 && (p[1] & 0xC0) == 0x80) {
             cp = ((*p & 0x1Fu) << 6) | (p[1] & 0x3Fu);
             p += 2;
+        } else if ((*p & 0xF0) == 0xE0 && (p[1] & 0xC0) == 0x80 && (p[2] & 0xC0) == 0x80) {
+            cp = ((*p & 0x0Fu) << 12) | ((p[1] & 0x3Fu) << 6) | (p[2] & 0x3Fu);
+            p += 3;
         } else { p++; continue; }
-        if (cp >= 0x20 && cp <= 0xFF) {
-            push_msg(g_main_hwnd, 0x0102u /* WM_CHAR */, cp, 1);
-        }
+        if (cp < 0x20 || cp == 0x7F || (cp >= 0x80 && cp <= 0x9F)) continue; /* controls */
+        int b = cp1252_from_codepoint(cp);
+        if (b >= 0) push_msg(g_main_hwnd, 0x0102u /* WM_CHAR */, (uint32_t)b, 1);
     }
 }
 
@@ -668,26 +672,7 @@ static void cp1252_to_utf8(const uint8_t *src, int len, char *dst, size_t dst_sz
     for (int i = 0; i < len && j + 4 < dst_sz; i++) {
         uint8_t ch = src[i];
         if (ch == 0) break;
-        if (ch < 0x80) {
-            dst[j++] = (char)ch;
-        } else {
-            /* Standard ISO-8859-1 / Windows-1252 range 0xA0..0xFF (umlauts äöüßÄÖÜ etc.) */
-            uint32_t cp = ch;
-            if (ch == 0x80) cp = 0x20AC;
-            else if (ch == 0x84) cp = 0x201E;
-            else if (ch == 0x93) cp = 0x201C;
-            else if (ch == 0x94) cp = 0x201D;
-            else if (ch == 0x96) cp = 0x2013;
-            else if (ch == 0x97) cp = 0x2014;
-            if (cp < 0x800) {
-                dst[j++] = (char)(0xC0 | (cp >> 6));
-                dst[j++] = (char)(0x80 | (cp & 0x3F));
-            } else {
-                dst[j++] = (char)(0xE0 | (cp >> 12));
-                dst[j++] = (char)(0x80 | ((cp >> 6) & 0x3F));
-                dst[j++] = (char)(0x80 | (cp & 0x3F));
-            }
-        }
+        j += cp1252_put_utf8(ch, dst + j);
     }
     dst[j] = '\0';
 }

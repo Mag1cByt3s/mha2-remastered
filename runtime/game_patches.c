@@ -6,6 +6,7 @@
  * execute clean, bug-free native C instead of the buggy/slow 2005 x86 code.
  */
 #include "runtime.h"
+#include "cp1252.h"
 #include <math.h>
 #include <unistd.h>
 
@@ -248,30 +249,7 @@ static void hs_cp1252_to_utf8(uint32_t str_va, char *dst, size_t dst_sz) {
 
     size_t j = 0;
     for (size_t i = s0; i < s1 && j + 4u < dst_sz; i++) {
-        uint8_t ch = (uint8_t)raw[i];
-        if (ch < 0x80u) {
-            dst[j++] = (char)ch;
-            continue;
-        }
-        uint32_t cp = ch;
-        if      (ch == 0x80u) cp = 0x20ACu;
-        else if (ch == 0x82u) cp = 0x201Au;
-        else if (ch == 0x84u) cp = 0x201Eu;
-        else if (ch == 0x85u) cp = 0x2026u;
-        else if (ch == 0x91u) cp = 0x2018u;
-        else if (ch == 0x92u) cp = 0x2019u;
-        else if (ch == 0x93u) cp = 0x201Cu;
-        else if (ch == 0x94u) cp = 0x201Du;
-        else if (ch == 0x96u) cp = 0x2013u;
-        else if (ch == 0x97u) cp = 0x2014u;
-        if (cp < 0x800u) {
-            dst[j++] = (char)(0xC0u | (cp >> 6));
-            dst[j++] = (char)(0x80u | (cp & 0x3Fu));
-        } else {
-            dst[j++] = (char)(0xE0u | (cp >> 12));
-            dst[j++] = (char)(0x80u | ((cp >> 6) & 0x3Fu));
-            dst[j++] = (char)(0x80u | (cp & 0x3Fu));
-        }
+        j += cp1252_put_utf8((uint8_t)raw[i], dst + j);
     }
     dst[j] = '\0';
 }
