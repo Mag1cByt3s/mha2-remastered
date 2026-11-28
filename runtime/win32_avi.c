@@ -5,6 +5,7 @@
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
 #include <libavutil/imgutils.h>
+#include <time.h>
 
 typedef struct FfVideo {
     int in_use;
@@ -17,7 +18,9 @@ typedef struct FfVideo {
     double fps;
     int64_t total_frames;
     int64_t cur_frame;
-    AVFrame *frame;
+    AVFrame *frame;       /* last decoded frame (kept across a failed/EOF receive) */
+    AVFrame *dec_frame;   /* receive scratch: avcodec_receive_frame() unrefs it first */
+    int frame_dirty;      /* frame not yet converted into rgb_buf */
     AVPacket *pkt;
     uint8_t *rgb_buf;
     int rgb_stride;
@@ -28,15 +31,33 @@ typedef struct FfVideo {
     int eof;
     uint32_t start_ticks;
     uint32_t paused_elapsed;
+    /* Playback stats, printed once when the video is closed */
+    char name[64];
+    uint32_t n_decoded;
+    uint32_t n_presented;
+    uint64_t work_ns;     /* guest-thread time spent decoding + converting */
+    int64_t max_lag;      /* frames the decoder fell behind / the game skipped at once */
 } FfVideo;
+
+static uint64_t avi_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
 
 #define MAX_VIDEOS 16
 static FfVideo g_vids[MAX_VIDEOS];
 
 static void ff_close(FfVideo *v) {
     if (!v || !v->in_use) return;
+    if (v->n_decoded > 0) {
+        fprintf(stderr, "[AVI] Closed '%s': %u frames decoded, %u presented, %.1f ms/frame decode, "
+                "max lag %lld frames\n", v->name, v->n_decoded, v->n_presented,
+                (double)v->work_ns / 1e6 / (double)v->n_decoded, (long long)v->max_lag);
+    }
     if (v->sws) { sws_freeContext(v->sws); v->sws = NULL; }
     if (v->frame) { av_frame_free(&v->frame); }
+    if (v->dec_frame) { av_frame_free(&v->dec_frame); }
     if (v->pkt) { av_packet_free(&v->pkt); }
     if (v->dec) { avcodec_free_context(&v->dec); }
     if (v->fmt) { avformat_close_input(&v->fmt); }
@@ -65,6 +86,8 @@ static int ff_try_hd_video(const char *orig_path, char *out_path, size_t out_sz)
     }
     return 0;
 }
+
+static int ff_decode_next_frame(FfVideo *v);
 
 static int ff_open(FfVideo *v, const char *win_path) {
     char lpath[1024];
@@ -107,7 +130,14 @@ static int ff_open(FfVideo *v, const char *win_path) {
     }
     v->dec = avcodec_alloc_context3(codec);
     avcodec_parameters_to_context(v->dec, st->codecpar);
-    if (avcodec_open2(v->dec, codec, NULL) < 0) {
+    /* Multi-threaded decoding (FFmpeg defaults to one thread): the 3200x2400 HD cutscenes
+     * cost ~24 ms/frame on one core. The decoder threads are created in avcodec_open2()
+     * and inherit this guest thread's Core-0 pin, so unpin around it. */
+    v->dec->thread_count = 0;
+    runtime_unpin_current_thread();
+    int open_rc = avcodec_open2(v->dec, codec, NULL);
+    runtime_repin_current_thread();
+    if (open_rc < 0) {
         avcodec_free_context(&v->dec);
         avformat_close_input(&v->fmt);
         return -1;
@@ -121,19 +151,25 @@ static int ff_open(FfVideo *v, const char *win_path) {
     else v->total_frames = 1000;
 
     v->frame = av_frame_alloc();
+    v->dec_frame = av_frame_alloc();
     v->pkt = av_packet_alloc();
     v->rgb_stride = v->width * 3;
     v->rgb_buf = (uint8_t *)calloc(1, (size_t)v->rgb_stride * (size_t)v->height);
     v->sws = sws_getContext(v->width, v->height, v->dec->pix_fmt,
                             v->width, v->height, AV_PIX_FMT_RGB24,
                             SWS_LANCZOS, NULL, NULL, NULL);
-    if (!v->frame || !v->pkt || !v->rgb_buf || !v->sws) {
+    if (!v->frame || !v->dec_frame || !v->pkt || !v->rgb_buf || !v->sws) {
         v->in_use = 1;
         ff_close(v);
         return -1;
     }
     v->in_use = 1;
     v->cur_frame = -1;
+    const char *slash = strrchr(lpath, '/');
+    snprintf(v->name, sizeof(v->name), "%s", slash ? slash + 1 : lpath);
+    /* Decode frame 0 now: threaded decoders need several packets before the first frame,
+     * which would otherwise make the game skip the first frames of the cutscene. */
+    ff_decode_next_frame(v);
     fprintf(stderr, "[AVI] Opened %s'%s' (%dx%d @ %.2f fps, ~%lld frames)\n",
             used_hd ? "HD cutscene " : "",
             lpath, v->width, v->height, v->fps, (long long)v->total_frames);
@@ -145,13 +181,13 @@ static int ff_decode_next_frame(FfVideo *v) {
     int flushed = 0;
     int consec_err = 0;
     while (1) {
-        int r = avcodec_receive_frame(v->dec, v->frame);
+        int r = avcodec_receive_frame(v->dec, v->dec_frame);
         if (r == 0) {
-            uint8_t *dst[4] = { v->rgb_buf, NULL, NULL, NULL };
-            int dst_linesize[4] = { v->rgb_stride, 0, 0, 0 };
-            sws_scale(v->sws, (const uint8_t *const *)v->frame->data, v->frame->linesize,
-                      0, v->height, dst, dst_linesize);
+            av_frame_unref(v->frame);
+            av_frame_move_ref(v->frame, v->dec_frame);
+            v->frame_dirty = 1;
             v->cur_frame++;
+            v->n_decoded++;
             return 1;
         }
         if (r == AVERROR_EOF || r != AVERROR(EAGAIN)) {
@@ -183,6 +219,19 @@ static int ff_decode_next_frame(FfVideo *v) {
         }
         av_packet_unref(v->pkt);
     }
+}
+
+/* Convert the last decoded frame into rgb_buf. Only called for frames that are actually
+ * presented, so frames skipped while catching up never pay for the RGB conversion. */
+static const uint8_t *ff_frame_rgb(FfVideo *v) {
+    if (v->frame_dirty && v->frame->data[0]) {
+        uint8_t *dst[4] = { v->rgb_buf, NULL, NULL, NULL };
+        int dst_linesize[4] = { v->rgb_stride, 0, 0, 0 };
+        sws_scale(v->sws, (const uint8_t *const *)v->frame->data, v->frame->linesize,
+                  0, v->height, dst, dst_linesize);
+    }
+    v->frame_dirty = 0;
+    return v->rgb_buf;
 }
 
 static FfVideo *alloc_vid(uint32_t *out_idx) {
@@ -228,12 +277,19 @@ static void dshow_step_playback(FfVideo *v) {
     uint32_t elapsed = SDL_GetTicks() - v->start_ticks;
     int64_t target_frame = (int64_t)((double)elapsed * v->fps / 1000.0);
     int decoded = 0;
+    uint64_t t0 = avi_now_ns();
     while (v->cur_frame < target_frame && !v->eof) {
         if (!ff_decode_next_frame(v)) break;
         decoded = 1;
     }
-    if (decoded) {
-        ddraw_present_rgb24(v->rgb_buf, v->width, v->height, v->rgb_stride);
+    if (!v->eof && target_frame - v->cur_frame > v->max_lag) v->max_lag = target_frame - v->cur_frame;
+    if (decoded || v->frame_dirty) {
+        const uint8_t *rgb = ff_frame_rgb(v);
+        v->work_ns += avi_now_ns() - t0;
+        v->n_presented++;
+        ddraw_present_rgb24(rgb, v->width, v->height, v->rgb_stride);
+    } else {
+        v->work_ns += avi_now_ns() - t0;
     }
 }
 
@@ -600,9 +656,13 @@ int win32_avi_dispatch(CpuCtx *c, uint32_t import_id) {
             FfVideo *v = get_vid(arg_u32(c, 0));
             int32_t lpos = arg_i32(c, 1);
             if (!v || !v->dib_va) { stdcall_ret(c, 2, 0); return 1; }
+            uint64_t t0 = avi_now_ns();
+            int64_t prev = v->cur_frame;
             while (v->cur_frame < lpos && !v->eof) {
                 if (!ff_decode_next_frame(v)) break;
             }
+            v->work_ns += avi_now_ns() - t0;
+            if (lpos - prev - 1 > v->max_lag) v->max_lag = lpos - prev - 1;
             stdcall_ret(c, 2, v->dib_va); return 1;
         }
         case IMP_AVIFIL32_DLL_AVIStreamGetFrameClose: {
@@ -627,7 +687,11 @@ int win32_avi_dispatch(CpuCtx *c, uint32_t import_id) {
                     }
                 }
                 if (matched) {
-                    ddraw_present_rgb24(matched->rgb_buf, matched->width, matched->height, matched->rgb_stride);
+                    matched->n_presented++;
+                    uint64_t t0 = avi_now_ns();
+                    const uint8_t *rgb = ff_frame_rgb(matched);
+                    matched->work_ns += avi_now_ns() - t0;
+                    ddraw_present_rgb24(rgb, matched->width, matched->height, matched->rgb_stride);
                 } else if (lpbi <= GUEST_MEM_SIZE - 40u) {
                     int w = (int32_t)mem_r32(lpbi + 4);
                     int32_t h_raw = (int32_t)mem_r32(lpbi + 8);

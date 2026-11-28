@@ -21,6 +21,16 @@ void runtime_unpin_current_thread(void) {
     }
 }
 
+/* Pin the calling thread back to the guest core (Core 0, see main()). Guest threads
+ * that briefly unpin to spawn native worker threads (FFmpeg decoders inherit the
+ * creator's affinity) must call this before running guest code again. */
+void runtime_repin_current_thread(void) {
+    cpu_set_t mask;
+    CPU_ZERO(&mask);
+    CPU_SET(0, &mask);
+    sched_setaffinity(0, sizeof(mask), &mask);
+}
+
 /* Shared data location for split runtime / asset-pack installs (docs/INSTALL.md):
  * $XDG_DATA_HOME/mha2-remastered/<sub>, default ~/.local/share/mha2-remastered/<sub>.
  * Used only when game_files/ or hd_assets/ are not next to the working directory. */
@@ -93,10 +103,7 @@ int main(int argc, char **argv) {
     if (sched_getaffinity(0, sizeof(g_orig_cpu_mask), &g_orig_cpu_mask) == 0) {
         g_has_orig_cpu_mask = 1;
     }
-    cpu_set_t mask;
-    CPU_ZERO(&mask);
-    CPU_SET(0, &mask);
-    sched_setaffinity(0, sizeof(mask), &mask);
+    runtime_repin_current_thread();
 
     /* The guest main thread runs on the process stack; lifted guest calls nest as
        native C calls, so allow it the same headroom as guest worker threads. */

@@ -38,6 +38,7 @@ uint32_t com_obj_handle(uint32_t obj_va);
 uint32_t guest_alloc_thread_slot(uint32_t *out_teb, uint32_t *out_stack_top);
 void     guest_free_thread_slot(uint32_t tid);
 void     runtime_unpin_current_thread(void);
+void     runtime_repin_current_thread(void);
 
 /* Path resolution (win32_kernel.c) */
 void resolve_game_path(const char *win_path, char *out_linux, size_t out_sz, int for_write);
