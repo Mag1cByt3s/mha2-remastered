@@ -288,5 +288,6 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
       wait for `x/006` times out. Reproduced 2/2 with the **pre-E2 binary** (`4634fae`) and the
       current one under the same conditions, so it predates this audit; it showed up while another
       game (Steam + GameMode, `libgamemodeauto` preload) was running, and `smoke_newgame` alone
-      passed 9/9. Next step: log hover/press delivery in `input_replay.c` around the click and
+      passed 9/9; with the other game closed the full suite passed 16/16 (2026-11-29,
+      v5.6.2 release run), which points at CPU-0 contention. Next step: log hover/press delivery in `input_replay.c` around the click and
       check whether the game's menu drops the press under CPU-0 contention.
