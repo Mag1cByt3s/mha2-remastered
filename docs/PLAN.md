@@ -256,9 +256,16 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
       already in the GPU cache). Buffers are freed right after upload.
 - [x] Measured (GL-thread block per miss, before → after): `x/001` menu 935 → ~290 ms,
       `x/006` 745 → ~200 ms, `l/001` 268 → 22 ms, `l/005` 293 → 93 ms.
-- [ ] Remaining: `glGenerateMipmap` is synchronous on NVIDIA (20–45 ms per 4K texture); the
-      menus' 4268×2400 `_wide` decode (~190 ms) only gets 10–60 ms of head start. Possible
-      follow-ups: CPU mip chain in the workers, prefetch `x/001` at startup.
+- [x] Follow-up: the main menu and chapter selection backgrounds (`x/001`, `x/006`, the
+      largest ones incl. 4268×2400 wings) are prefetched at startup, during the intro video.
+      Measured with a 60 fps cap (`--vsync off --fps 60`): main menu 320 → ~90–120 ms, chapter
+      selection 260 → ~160 ms (wait 170/105 ms → 0). `x/006` stays decoded in RAM (~70 MB) until
+      the player clicks "Spielen".
+- [x] Tried and dropped (measured on NVIDIA RTX 5070 Ti): what remains is the driver's transfer
+      of 30–40 MB per texture, not the mipmap generation. A CPU mip chain built by the workers
+      uploaded *slower* (defining level 1 waits for level 0's transfer), a PBO upload took ~1 s
+      per menu (driver slow path), and BGRA instead of RGBA made no difference. Hiding the rest
+      would need a shared upload context plus showing the 1× background until it is done.
 
 #### E5. Critical-section pool exhaustion is silent (`runtime/win32_kernel.c`)
 - [x] `get_or_init_cs()` returned NULL once 1023 slots were used (objects freed without

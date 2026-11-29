@@ -486,6 +486,15 @@ int hd_assets_take_bg(int asset_id, HdImageRGBA *out_main, HdImageRGBA *out_wide
     return 0;
 }
 
+/* Index of the background whose relative name starts with prefix, -1 if none */
+static int find_bg_asset(const char *prefix) {
+    size_t n = strlen(prefix);
+    for (int i = 0; i < g_asset_count; i++) {
+        if (strncmp(g_assets[i].rel_name, prefix, n) == 0) return i;
+    }
+    return -1;
+}
+
 static void hd_sprites_init(const char *hd_dir);
 static void hd_sprites_shutdown(void);
 
@@ -514,6 +523,11 @@ int hd_assets_init(const char *hd_dir) {
         fprintf(stderr, "[HD] Indexed %d HD background replacement(s) from '%s'%s\n",
                 g_asset_count, hd_dir, g_cache_dirty ? " (cache updated)" : " (cached)");
         bg_decoder_start();
+        /* The main menu and, after "Spielen", the chapter selection are the first two
+         * screens and have the largest backgrounds (3200x2400 + 4268x2400 wings): decode
+         * them during the intro video. Newest request first, so the main menu wins. */
+        hd_assets_prefetch_bg(find_bg_asset("x/006/img/objBg."));
+        hd_assets_prefetch_bg(find_bg_asset("x/001/img/objBg."));
     }
     hd_sprites_init(hd_dir);
     return g_asset_count;
