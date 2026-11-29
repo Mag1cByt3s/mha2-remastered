@@ -4,6 +4,13 @@ All notable changes to the **Moorhuhn Adventure 2: Der Fluch des Goldes — Nati
 
 ---
 
+## [v5.6.4 — Menus Ready at Startup] (2026-11-29)
+
+### Improvements
+- **Main Menu and Chapter Selection Appear Faster**: these two screens have the largest backgrounds (3200×2400 plus the 4268×2400 widescreen wings) and still made the game wait for them to be decoded. Both are now decoded in the background while the intro video plays, so when the menu appears only the upload to the graphics card remains: main menu ~320 → ~100 ms, chapter selection ~260 → ~160 ms (measured at 60 fps).
+
+---
+
 ## [v5.6.3 — Faster Room Changes, x86 & Win32 Accuracy Fixes] (2026-11-29)
 
 ### Improvements
