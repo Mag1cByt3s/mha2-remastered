@@ -21,7 +21,8 @@ wait room l/001 30
 +2500 click 400 300
 +2500 click 400 300
 +2500 click 400 300
-+11000 expect hotspots 15
+wait interactive 60
++0 expect hotspots 15
 +0 move 400 120
 +500 key down Space
 +700 shotfull 03_l001_hotspots

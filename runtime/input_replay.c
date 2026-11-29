@@ -41,6 +41,15 @@ static ReplayEvent *g_ev;
 static int g_ev_count, g_ev_cap, g_ev_pos;
 static int g_replaying;
 static uint32_t g_seg_start;      /* SDL ticks when the current segment began */
+/* Mouse glide in progress (inject_move_to(), see there) */
+#define MOVE_STEP_PX 48.0f
+#define MOVE_STEP_MS 16u
+static struct {
+    int steps_left;
+    float x, y;            /* target */
+    uint32_t next_ms;      /* SDL ticks of the next step */
+    uint32_t start_ms;
+} g_glide;
 static uint32_t g_wait_start;
 static int g_wait_armed;
 static uint16_t g_inj_mod;
@@ -127,6 +136,7 @@ static struct {
 } g_stash;
 
 static void reset_events(void) {
+    g_glide.steps_left = 0;
     g_ev_count = g_ev_pos = 0;
     g_replaying = 0;
     g_wait_armed = 0;
@@ -385,18 +395,43 @@ static void inject_text(const char *s) {
     if (g_rec) fprintf(g_rec, "%u text %s\n", SDL_GetTicks() - g_rec_seg_start, s);
 }
 
-/* Move like a real mouse: the game drops implausibly large single DirectInput deltas
- * (a ~350px jump is ignored), so travel in <= 48px steps from the current position. */
-#define MOVE_STEP_PX 48.0f
+/* Move like a real mouse: the game drops implausibly large DirectInput motion (a ~350px
+ * jump is ignored, and so are several steps that arrive in the same game frame, depending
+ * on its frame timing), so glide in <= 48px steps, one every MOVE_STEP_MS, from the
+ * current position. input_replay_poll() emits the steps and holds the script clock while
+ * gliding, so a click's hover delay starts once the cursor has arrived. */
+
 static void inject_move_to(float x, float y) {
     float cx, cy;
     win32_input_mouse_pos(&cx, &cy);
-    float dx = x - cx, dy = y - cy;
-    float dist = fabsf(dx) > fabsf(dy) ? fabsf(dx) : fabsf(dy);
+    float dist = fmaxf(fabsf(x - cx), fabsf(y - cy));
     int steps = (int)ceilf(dist / MOVE_STEP_PX);
     if (steps < 1) steps = 1;
-    for (int i = 1; i <= steps; i++)
-        win32_input_mouse_move(cx + dx * (float)i / (float)steps, cy + dy * (float)i / (float)steps);
+    g_glide.steps_left = steps;
+    g_glide.x = x;
+    g_glide.y = y;
+    g_glide.start_ms = g_glide.next_ms = SDL_GetTicks();
+}
+
+/* Emit due glide steps; returns 1 while the glide is still running. */
+static int glide_step(uint32_t now) {
+    if (g_glide.steps_left <= 0) return 0;
+    if ((int32_t)(now - g_glide.next_ms) < 0) return 1;
+    float cx, cy;
+    win32_input_mouse_pos(&cx, &cy);
+    float k = 1.0f / (float)g_glide.steps_left;
+    win32_input_mouse_move(cx + (g_glide.x - cx) * k, cy + (g_glide.y - cy) * k);
+    g_glide.next_ms = now + MOVE_STEP_MS;
+    if (--g_glide.steps_left > 0) return 1;
+    /* arrived: shift the segment clock by the glide time so later events keep their spacing */
+    g_seg_start += now - g_glide.start_ms;
+    return 0;
+}
+
+static int mouse_at(float x, float y) {
+    float cx, cy;
+    win32_input_mouse_pos(&cx, &cy);
+    return fabsf(cx - x) < 0.5f && fabsf(cy - y) < 0.5f;
 }
 
 static void *quit_watchdog(void *arg) {
@@ -428,8 +463,7 @@ static void exec_event(const ReplayEvent *e, uint32_t t) {
     case RE_MOVE:
         inject_move_to(e->x, e->y);
         break;
-    case RE_BUTTON:
-        if (e->x >= 0.0f) inject_move_to(e->x, e->y);
+    case RE_BUTTON: /* input_replay_poll() glides to (x, y) first */
         win32_input_mouse_button(e->x >= 0.0f ? e->x : -1.0f, e->y, e->a, e->b);
         break;
     case RE_SHOT:
@@ -563,6 +597,7 @@ void input_replay_poll(void) {
 
     if (!g_replaying) return;
     if (!g_seg_start) g_seg_start = now ? now : 1u;
+    if (glide_step(now)) return;
 
     while (g_replaying && g_ev_pos < g_ev_count) {
         ReplayEvent *e = &g_ev[g_ev_pos];
@@ -592,6 +627,11 @@ void input_replay_poll(void) {
         }
         uint32_t t = now - g_seg_start;
         if (t < e->ms) return;
+        if (e->kind == RE_BUTTON && e->x >= 0.0f && !mouse_at(e->x, e->y)) {
+            inject_move_to(e->x, e->y); /* glide there, then run this event */
+            glide_step(now);
+            return;
+        }
         /* Running late (blocked frame, earlier absolute time): shift the rest of the
          * segment so relative spacing survives, e.g. a click keeps its hover delay. */
         if (t > e->ms) {
@@ -601,6 +641,7 @@ void input_replay_poll(void) {
         exec_event(e, t);
         if (!g_replaying) return; /* quit, or a macro step failed and reset the engine */
         g_ev_pos++;
+        if (glide_step(now)) return; /* a move/clickspot started gliding */
         if (g_pending_macro) {
             int which = g_pending_macro;
             g_pending_macro = 0;

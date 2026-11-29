@@ -18,7 +18,8 @@ wait room l/001 30
 +2500 click 400 300
 +2500 click 400 300
 +2500 click 400 300
-+11000 expect hotspots 15
+wait interactive 60
++0 expect hotspots 15
 +0 pad x down
 +700 shotfull 01_pad_x_hotspots
 +0 pad x up

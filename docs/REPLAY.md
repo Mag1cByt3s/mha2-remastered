@@ -40,7 +40,7 @@ current segment, `+<t>` is relative to the previous event.
 | `<t> key down\|up <SDL key name>` | Key event (`Escape`, `Space`, `Left Ctrl`, `F1`, `A`, …) |
 | `<t> tap <SDL key name>` | Key down, release 80 ms later |
 | `<t> text <utf-8 text>` | Text input (e.g. savegame names) |
-| `<t> move <x> <y>` | Move the mouse (travels in ≤48 px steps like a real mouse) |
+| `<t> move <x> <y>` | Move the mouse (glides in ≤48 px steps, one every 16 ms, like a real mouse; the script clock waits until it arrives) |
 | `<t> pad <button> down\|up` / `<t> padtap <button>` | Controller button (`a`, `x`, `back`, `dpup`, …) |
 | `<t> quicksave` / `<t> quickload` | Run the quick save/load macro (as Ctrl+S / Ctrl+O would) |
 | `<t> savecheck <slot>` | Fail unless `mha<slot>.sav` exists and is non-empty |
