@@ -2,6 +2,10 @@
 #include "gl_renderer.h"
 #include "imports.h"
 #include "audio_limiter.h"
+#if defined(__SSE2__)
+#include <pmmintrin.h>
+#include <xmmintrin.h>
+#endif
 #include <pthread.h>
 
 typedef struct DSoundData {
@@ -188,10 +192,16 @@ static float g_cur_master = 1.0f;
 
 static void SDLCALL dsound_audio_callback(void *userdata, Uint8 *stream, int len) {
     (void)userdata;
-    static int audio_unpinned = 0;
-    if (!audio_unpinned) {
-        audio_unpinned = 1;
+    static __thread int audio_thread_ready = 0; /* per thread: a reopened device gets a new one */
+    if (!audio_thread_ready) {
+        audio_thread_ready = 1;
         runtime_unpin_current_thread();
+#if defined(__SSE2__)
+        /* The reverb combs/allpasses and EQ biquads decay into denormals after a loud ->
+         * silent transition; flush them to zero instead of taking the slow microcode path. */
+        _MM_SET_FLUSH_ZERO_MODE(_MM_FLUSH_ZERO_ON);
+        _MM_SET_DENORMALS_ZERO_MODE(_MM_DENORMALS_ZERO_ON);
+#endif
     }
     float *out = (float *)stream;
     int nframes = len / 8; /* stereo float32 */
@@ -339,6 +349,15 @@ void win32_dsound_shutdown(void) {
 static DSoundBuf *get_buf(uint32_t h) {
     if (h >= 1 && h < MAX_DS_BUFS && g_ds_bufs[h].in_use) return &g_ds_bufs[h];
     return NULL;
+}
+
+/* Play / write cursor in bytes (caller holds g_ds_mtx, b->size > 0). The write cursor -
+ * where it is safe to write next - runs a fixed 2048 bytes ahead of the play cursor. */
+static uint32_t ds_play_cursor(const DSoundBuf *b) {
+    return ((uint32_t)b->play_frame * b->block_align) % b->size;
+}
+static uint32_t ds_write_cursor(const DSoundBuf *b) {
+    return (ds_play_cursor(b) + 2048u) % b->size;
 }
 
 int win32_dsound_dispatch(CpuCtx *c, uint32_t import_id) {
@@ -516,10 +535,8 @@ void com_dsound_dispatch(CpuCtx *c, uint32_t iface_id, uint32_t slot) {
                 pthread_mutex_lock(&g_ds_mtx);
                 DSoundBuf *b = get_buf(h);
                 if (b && b->size > 0) {
-                    uint32_t byte_pos = ((uint32_t)b->play_frame * b->block_align) % b->size;
-                    uint32_t write_pos = (byte_pos + 2048u) % b->size;
-                    if (pplay) mem_w32(pplay, byte_pos);
-                    if (pwrite) mem_w32(pwrite, write_pos);
+                    if (pplay) mem_w32(pplay, ds_play_cursor(b));
+                    if (pwrite) mem_w32(pwrite, ds_write_cursor(b));
                 }
                 pthread_mutex_unlock(&g_ds_mtx);
                 stdcall_ret(c, 3, 0); return;
@@ -589,9 +606,7 @@ void com_dsound_dispatch(CpuCtx *c, uint32_t iface_id, uint32_t slot) {
                 DSoundBuf *b = get_buf(h);
                 if (b && b->data_va && b->size > 0) {
                     if (flags & 2u /* DSBLOCK_ENTIREBUFFER */) { cursor = 0; bytes = b->size; }
-                    if (flags & 1u /* DSBLOCK_FROMWRITECURSOR */) {
-                        cursor = ((uint32_t)b->play_frame * b->block_align) % b->size;
-                    }
+                    if (flags & 1u /* DSBLOCK_FROMWRITECURSOR */) cursor = ds_write_cursor(b);
                     cursor %= b->size;
                     if (bytes > b->size) bytes = b->size;
                     uint32_t first = b->size - cursor;

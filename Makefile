@@ -87,7 +87,7 @@ $(TARGET): $(RT_OBJS) $(GEN_OBJS)
 	@echo "Built native Linux static recompilation: ./$(TARGET)"
 
 # Standalone runtime unit/stress tests (no SDL, no recomp/gen/ required)
-TESTS := $(BUILD_DIR)/test_guest_sync $(BUILD_DIR)/test_guest_mem $(BUILD_DIR)/test_cpu_semantics $(BUILD_DIR)/test_input_bindings $(BUILD_DIR)/test_text_wrap $(BUILD_DIR)/test_audio_limiter $(BUILD_DIR)/test_cp1252
+TESTS := $(BUILD_DIR)/test_guest_sync $(BUILD_DIR)/test_guest_cs $(BUILD_DIR)/test_guest_mem $(BUILD_DIR)/test_cpu_semantics $(BUILD_DIR)/test_input_bindings $(BUILD_DIR)/test_text_wrap $(BUILD_DIR)/test_audio_limiter $(BUILD_DIR)/test_cp1252
 TEST_CFLAGS := -O2 -g -Wall -Wextra -Iruntime
 
 test: $(TESTS)
@@ -96,6 +96,9 @@ test: $(TESTS)
 
 $(BUILD_DIR)/test_guest_sync: tests/test_guest_sync.c runtime/guest_sync.c runtime/cpu.h | $(BUILD_DIR)
 	$(CC) $(TEST_CFLAGS) tests/test_guest_sync.c runtime/guest_sync.c -o $@ -lpthread
+
+$(BUILD_DIR)/test_guest_cs: tests/test_guest_cs.c runtime/guest_sync.c runtime/cpu.h | $(BUILD_DIR)
+	$(CC) $(TEST_CFLAGS) tests/test_guest_cs.c runtime/guest_sync.c -o $@ -lpthread
 
 $(BUILD_DIR)/test_guest_mem: tests/test_guest_mem.c runtime/guest_mem.c runtime/crash_handler.c runtime/cpu.h | $(BUILD_DIR)
 	$(CC) $(TEST_CFLAGS) -rdynamic tests/test_guest_mem.c runtime/guest_mem.c runtime/crash_handler.c -o $@ -lpthread

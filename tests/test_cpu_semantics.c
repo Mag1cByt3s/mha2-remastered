@@ -7,6 +7,8 @@
  * FIST/FISTP m16/m32/m64 and the __ftol patch: bit-exact comparison against the
  * host's real x87 FISTP in all four rounding modes (incl. NaN/Inf/out-of-range
  * "integer indefinite" results).
+ * rep movs/stos fast paths: identical memory and registers to the per-element
+ * str_* loop, including overlapping copies (LZ-style pattern replication).
  */
 #include "cpu.h"
 #include <signal.h>
@@ -164,6 +166,101 @@ static void test_fist(void) {
            checked, bad);
 }
 
+/* ---------------- FSAVE / FRSTOR ---------------- */
+
+static void test_fsave(void) {
+    int bad = 0, checked = 0;
+    const uint32_t va = 0x00710000u;
+    for (int iter = 0; iter < 2000; iter++) {
+        CpuCtx a;
+        memset(&a, 0, sizeof(a));
+        a.fpu_cw = 0x027Fu | (uint16_t)((rnd() & 3u) << 10);
+        a.fpu_top = (uint32_t)(rnd() & 7u);
+        long double v[8];
+        for (int i = 0; i < 8; i++) {
+            v[i] = pick_ld() + ldexpl((long double)(rnd() & 0x7FFu), -60); /* beyond double precision */
+            *fpu_st_ptr(&a, i) = v[i];
+        }
+        uint16_t sw = fpu_get_sw(&a), cw = a.fpu_cw;
+        fpu_save(&a, va);
+        /* hardware layout: CW @0, SW @4, ST(i) as 80-bit at 28 + 10 * i; FPU re-initialized */
+        int ok = mem_r16(va) == cw && mem_r16(va + 4u) == sw && a.fpu_cw == 0x037Fu && a.fpu_top == 0;
+        for (int i = 0; i < 8; i++) {
+            long double m = mem_rf80(va + 28u + (uint32_t)i * 10u);
+            ok &= memcmp(&m, &v[i], 10) == 0;
+        }
+        CpuCtx b;
+        memset(&b, 0, sizeof(b));
+        fpu_rstor(&b, va);
+        ok &= b.fpu_cw == cw && fpu_get_sw(&b) == sw;
+        for (int i = 0; i < 8; i++) {
+            long double r = fpu_st(&b, i);
+            ok &= memcmp(&r, &v[i], 10) == 0;
+        }
+        if (!ok && bad++ < 10) printf("  FAIL: fsave/frstor round trip (iter %d)\n", iter);
+        checked++;
+    }
+    if (bad) g_fail = 1;
+    printf("[fsave] %d FSAVE/FRSTOR images checked (80-bit layout, exact round trip, %d mismatches)\n",
+           checked, bad);
+}
+
+/* ---------------- rep movs/stos vs per-element reference ---------------- */
+
+#define STR_BASE 0x00700000u
+#define STR_SPAN 4096u
+
+static void test_string_ops(void) {
+    static uint8_t ref[STR_SPAN];
+    int bad = 0, checked = 0, overlapping = 0;
+    for (int iter = 0; iter < 20000; iter++) {
+        int op = (int)(rnd() % 5u); /* movsb movsw movsd stosw stosd */
+        uint32_t elem = (op == 0) ? 1u : (op == 1 || op == 3) ? 2u : 4u;
+        uint32_t count = (uint32_t)(rnd() % 200u);
+        uint32_t src = STR_BASE + 1024u + (uint32_t)(rnd() % 1024u);
+        /* destinations near the source to hit every overlap distance */
+        uint32_t dst = (rnd() & 1u) ? src + (uint32_t)(rnd() % 24u) - 8u : STR_BASE + 1024u + (uint32_t)(rnd() % 1024u);
+        int df = (rnd() % 4u) == 0;
+        uint32_t eax = (rnd() & 1u) ? (uint32_t)rnd() : (uint32_t)(rnd() & 0xFFu) * 0x01010101u;
+        for (uint32_t i = 0; i < STR_SPAN; i++) g_mem[STR_BASE + i] = (uint8_t)rnd();
+        if (op <= 2 && !df && dst > src && dst - src < count * elem) overlapping++;
+
+        CpuCtx a, b;
+        memset(&a, 0, sizeof(a));
+        a.esi = src; a.edi = dst; a.ecx = count; a.eax = eax; a.df = (uint32_t)df;
+        b = a;
+        /* reference: one element at a time */
+        memcpy(ref, g_mem + STR_BASE, STR_SPAN);
+        for (; b.ecx; b.ecx--) {
+            switch (op) {
+            case 0: str_movsb(&b); break;
+            case 1: str_movsw(&b); break;
+            case 2: str_movsd(&b); break;
+            case 3: str_stosw(&b); break;
+            default: str_stosd(&b); break;
+            }
+        }
+        uint8_t want[STR_SPAN];
+        memcpy(want, g_mem + STR_BASE, STR_SPAN);
+        memcpy(g_mem + STR_BASE, ref, STR_SPAN);
+        switch (op) {
+        case 0: rep_movsb(&a); break;
+        case 1: rep_movsw(&a); break;
+        case 2: rep_movsd(&a); break;
+        case 3: rep_stosw(&a); break;
+        default: rep_stosd(&a); break;
+        }
+        if ((memcmp(want, g_mem + STR_BASE, STR_SPAN) != 0 || a.esi != b.esi || a.edi != b.edi || a.ecx != 0) &&
+            bad++ < 10) {
+            printf("  FAIL: rep op %d elem %u count %u src 0x%x dst 0x%x df %d\n", op, elem, count, src, dst, df);
+        }
+        checked++;
+    }
+    if (bad || overlapping < 100) g_fail = 1;
+    printf("[str] %d rep movs/stos checked against per-element loop (%d overlapping copies, %d mismatches)\n",
+           checked, overlapping, bad);
+}
+
 /* ---------------- flag-free helpers vs flag-setting helpers ---------------- */
 
 static void test_nf_helpers(void) {
@@ -245,6 +342,8 @@ int main(void) {
 
     test_fist();
     test_nf_helpers();
+    test_string_ops();
+    test_fsave();
     printf("[div] %d results checked against __int128 reference, %d #DE cases\n", checked, de_cases);
     printf(g_fail ? "FAIL test_cpu_semantics\n" : "PASS test_cpu_semantics\n");
     return g_fail != 0;

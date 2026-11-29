@@ -188,40 +188,6 @@ static WinHandle *get_handle(uint32_t h) {
     return &g_handles[h];
 }
 
-/* ---- Critical Sections ---- */
-#define MAX_CS 1024
-static pthread_mutex_t g_cs_pool[MAX_CS];
-static int g_cs_used[MAX_CS];
-static pthread_mutex_t g_cs_alloc_mtx = PTHREAD_MUTEX_INITIALIZER;
-
-static pthread_mutex_t *get_or_init_cs(uint32_t cs_va) {
-    uint32_t id = mem_r32(cs_va);
-    if (id >= 1 && id < MAX_CS && g_cs_used[id]) {
-        return &g_cs_pool[id];
-    }
-    pthread_mutex_lock(&g_cs_alloc_mtx);
-    id = mem_r32(cs_va);
-    if (id >= 1 && id < MAX_CS && g_cs_used[id]) {
-        pthread_mutex_unlock(&g_cs_alloc_mtx);
-        return &g_cs_pool[id];
-    }
-    for (uint32_t i = 1; i < MAX_CS; i++) {
-        if (!g_cs_used[i]) {
-            pthread_mutexattr_t attr;
-            pthread_mutexattr_init(&attr);
-            pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
-            pthread_mutex_init(&g_cs_pool[i], &attr);
-            pthread_mutexattr_destroy(&attr);
-            g_cs_used[i] = 1;
-            mem_w32(cs_va, i);
-            pthread_mutex_unlock(&g_cs_alloc_mtx);
-            return &g_cs_pool[i];
-        }
-    }
-    pthread_mutex_unlock(&g_cs_alloc_mtx);
-    return NULL;
-}
-
 static __thread ThreadObj *tl_thread_obj = NULL;
 
 /* ---- Thread entry trampoline ---- */
@@ -290,8 +256,18 @@ static uint64_t guest_elapsed_ns(void) {
     return res;
 }
 
+/* Condition variables of waitable objects run on CLOCK_MONOTONIC, so wall-clock jumps
+ * (NTP, suspend, manual changes) cannot stretch or cut short a WaitFor* timeout. */
+static void init_wait_cond(pthread_cond_t *cv) {
+    pthread_condattr_t attr;
+    pthread_condattr_init(&attr);
+    pthread_condattr_setclock(&attr, CLOCK_MONOTONIC);
+    pthread_cond_init(cv, &attr);
+    pthread_condattr_destroy(&attr);
+}
+
 static void make_abs_timeout(struct timespec *ts, uint32_t ms) {
-    clock_gettime(CLOCK_REALTIME, ts);
+    clock_gettime(CLOCK_MONOTONIC, ts);
     ts->tv_sec += ms / 1000u;
     ts->tv_nsec += (long)(ms % 1000u) * 1000000L;
     if (ts->tv_nsec >= 1000000000L) {
@@ -610,34 +586,18 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
         }
 
         /* ---- Critical Sections ---- */
-        case IMP_KERNEL32_DLL_InitializeCriticalSection: {
-            uint32_t cs = arg_u32(c, 0);
-            mem_w32(cs, 0);
-            get_or_init_cs(cs);
+        case IMP_KERNEL32_DLL_InitializeCriticalSection:
+            guest_cs_init(arg_u32(c, 0));
             stdcall_ret(c, 1, 0); return 1;
-        }
-        case IMP_KERNEL32_DLL_EnterCriticalSection: {
-            pthread_mutex_t *m = get_or_init_cs(arg_u32(c, 0));
-            if (m) pthread_mutex_lock(m);
+        case IMP_KERNEL32_DLL_EnterCriticalSection:
+            guest_cs_enter(arg_u32(c, 0));
             stdcall_ret(c, 1, 0); return 1;
-        }
-        case IMP_KERNEL32_DLL_LeaveCriticalSection: {
-            pthread_mutex_t *m = get_or_init_cs(arg_u32(c, 0));
-            if (m) pthread_mutex_unlock(m);
+        case IMP_KERNEL32_DLL_LeaveCriticalSection:
+            guest_cs_leave(arg_u32(c, 0));
             stdcall_ret(c, 1, 0); return 1;
-        }
-        case IMP_KERNEL32_DLL_DeleteCriticalSection: {
-            uint32_t cs = arg_u32(c, 0);
-            pthread_mutex_lock(&g_cs_alloc_mtx);
-            uint32_t id = mem_r32(cs);
-            if (id >= 1 && id < MAX_CS && g_cs_used[id]) {
-                pthread_mutex_destroy(&g_cs_pool[id]);
-                g_cs_used[id] = 0;
-                mem_w32(cs, 0);
-            }
-            pthread_mutex_unlock(&g_cs_alloc_mtx);
+        case IMP_KERNEL32_DLL_DeleteCriticalSection:
+            guest_cs_delete(arg_u32(c, 0));
             stdcall_ret(c, 1, 0); return 1;
-        }
 
         /* ---- Threads & Sync ---- */
         case IMP_KERNEL32_DLL_CreateThread: {
@@ -659,7 +619,7 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
                 stdcall_ret(c, 6, 0); return 1;
             }
             pthread_mutex_init(&to->mtx, NULL);
-            pthread_cond_init(&to->cond, NULL);
+            init_wait_cond(&to->cond);
             to->refcount = 2; /* 1 for handle, 1 for guest_thread_main */
             to->entry_va = entry;
             to->param_va = param;
@@ -756,7 +716,7 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
             if (!h) { stdcall_ret(c, 4, 0); return 1; }
             SyncObj *so = (SyncObj *)calloc(1, sizeof(SyncObj));
             pthread_mutex_init(&so->mtx, NULL);
-            pthread_cond_init(&so->cond, NULL);
+            init_wait_cond(&so->cond);
             so->refcount = 1;
             so->manual_reset = arg_u32(c, 1) ? 1 : 0;
             so->signaled = arg_u32(c, 2) ? 1 : 0;
@@ -783,7 +743,7 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
             if (!h) { stdcall_ret(c, 4, 0); return 1; }
             SyncObj *so = (SyncObj *)calloc(1, sizeof(SyncObj));
             pthread_mutex_init(&so->mtx, NULL);
-            pthread_cond_init(&so->cond, NULL);
+            init_wait_cond(&so->cond);
             so->refcount = 1;
             so->count = arg_i32(c, 1);
             so->max_count = arg_i32(c, 2);
@@ -815,7 +775,7 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
             if (!h) { stdcall_ret(c, 3, 0); return 1; }
             SyncObj *so = (SyncObj *)calloc(1, sizeof(SyncObj));
             pthread_mutex_init(&so->mtx, NULL);
-            pthread_cond_init(&so->cond, NULL);
+            init_wait_cond(&so->cond);
             so->refcount = 1;
             if (arg_u32(c, 1)) {
                 so->owner_tid = (int)(c->thread_id ? c->thread_id : 1000u);
@@ -1052,8 +1012,9 @@ int win32_kernel_dispatch(CpuCtx *c, uint32_t import_id) {
             uint32_t high_ptr = arg_u32(c, 2);
             uint32_t method = arg_u32(c, 3);
             if (!wh || wh->type != HT_FILE || wh->fd < 0) { stdcall_ret(c, 4, 0xFFFFFFFFu); return 1; }
-            off_t off = dist;
-            if (high_ptr) off |= ((off_t)(int32_t)mem_r32(high_ptr)) << 32;
+            /* With lpDistanceToMoveHigh the distance is the 64-bit (high:low) pair, low
+             * dword unsigned; without it, the signed 32-bit low dword. */
+            off_t off = high_ptr ? (off_t)(((uint64_t)mem_r32(high_ptr) << 32) | (uint32_t)dist) : (off_t)dist;
             int whence = (method == 0) ? SEEK_SET : (method == 1) ? SEEK_CUR : SEEK_END;
             off_t res = lseek(wh->fd, off, whence);
             if (res < 0) { stdcall_ret(c, 4, 0xFFFFFFFFu); return 1; }

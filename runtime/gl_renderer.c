@@ -732,6 +732,36 @@ static GLuint link_program(const char *vs_src, const char *fs_src) {
     return p;
 }
 
+/* Uniform locations cached per (program, name literal): the draw paths look up ~90
+ * uniforms by string, several per sprite quad. Programs are linked once at init and
+ * deleted at shutdown (uloc_cache_reset()), so a location never changes in between.
+ * Only pass string literals: the cache keys on the name pointer. */
+#define ULOC_CACHE_SIZE 256 /* power of two, > number of distinct (program, uniform) pairs */
+static struct {
+    GLuint prog;
+    const char *name;
+    GLint loc;
+} g_uloc_cache[ULOC_CACHE_SIZE];
+
+static void uloc_cache_reset(void) {
+    memset(g_uloc_cache, 0, sizeof(g_uloc_cache));
+}
+
+static GLint uloc(GLuint prog, const char *name) {
+    uintptr_t h = ((uintptr_t)name >> 2) ^ ((uintptr_t)prog * 2654435761u);
+    for (unsigned i = 0; i < ULOC_CACHE_SIZE; i++) {
+        unsigned k = (unsigned)(h + i) & (ULOC_CACHE_SIZE - 1u);
+        if (g_uloc_cache[k].name == name && g_uloc_cache[k].prog == prog) return g_uloc_cache[k].loc;
+        if (!g_uloc_cache[k].name) {
+            g_uloc_cache[k].prog = prog;
+            g_uloc_cache[k].name = name;
+            g_uloc_cache[k].loc = p_glGetUniformLocation(prog, name);
+            return g_uloc_cache[k].loc;
+        }
+    }
+    return p_glGetUniformLocation(prog, name);
+}
+
 void apply_vsync_mode(void) {
     if (!g_gl_active) return;
     if (g_cfg.vsync_mode == VSYNC_ADAPTIVE) {
@@ -1439,6 +1469,7 @@ void gl_renderer_shutdown(void) {
     if (g_prog_bloom_ext && p_glDeleteProgram) { p_glDeleteProgram(g_prog_bloom_ext); g_prog_bloom_ext = 0; }
     if (g_prog_bloom_blur && p_glDeleteProgram) { p_glDeleteProgram(g_prog_bloom_blur); g_prog_bloom_blur = 0; }
     if (g_prog_post && p_glDeleteProgram) { p_glDeleteProgram(g_prog_post); g_prog_post = 0; }
+    uloc_cache_reset();
     if (g_osd_font) { TTF_CloseFont(g_osd_font); g_osd_font = NULL; }
     if (g_gl_ctx) { SDL_GL_DeleteContext(g_gl_ctx); g_gl_ctx = NULL; }
     g_gl_thread_valid = 0;
@@ -1718,11 +1749,11 @@ static void canvas_draw_tex_quad(int slot, int game_w, int game_h, GLuint tex,
     p_glUseProgram(g_prog_osd);
     p_glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_osd, "uTex"), 0);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uRect"), x0, y0, x1, y1);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uUVRect"), u0, v0, u1, v1);
-    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uAlpha"), alpha);
-    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uSoftEdge"), (blend_mode == 1) ? 1.0f : 0.0f);
+    p_glUniform1i(uloc(g_prog_osd, "uTex"), 0);
+    p_glUniform4f(uloc(g_prog_osd, "uRect"), x0, y0, x1, y1);
+    p_glUniform4f(uloc(g_prog_osd, "uUVRect"), u0, v0, u1, v1);
+    p_glUniform1f(uloc(g_prog_osd, "uAlpha"), alpha);
+    p_glUniform1f(uloc(g_prog_osd, "uSoftEdge"), (blend_mode == 1) ? 1.0f : 0.0f);
     p_glBindVertexArray(g_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -1754,9 +1785,9 @@ void gl_canvas_colorfill(int slot, int game_w, int game_h,
     }
 
     p_glUseProgram(g_prog_solid);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_solid, "uRect"), x0, y0, x1, y1);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_solid, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_solid, "uColor"), r, g, b, a);
+    p_glUniform4f(uloc(g_prog_solid, "uRect"), x0, y0, x1, y1);
+    p_glUniform4f(uloc(g_prog_solid, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
+    p_glUniform4f(uloc(g_prog_solid, "uColor"), r, g, b, a);
     p_glBindVertexArray(g_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -2224,11 +2255,11 @@ void gl_canvas_blit_hd_bg(int slot, int game_w, int game_h,
                     p_glUseProgram(g_prog_osd);
                     p_glActiveTexture(GL_TEXTURE0);
                     glBindTexture(GL_TEXTURE_2D, g_remastered_badge_tex);
-                    p_glUniform1i(p_glGetUniformLocation(g_prog_osd, "uTex"), 0);
-                    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uRect"), x0, y0, x1, y1);
-                    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
-                    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uAlpha"), 1.0f);
-                    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uSoftEdge"), 0.0f);
+                    p_glUniform1i(uloc(g_prog_osd, "uTex"), 0);
+                    p_glUniform4f(uloc(g_prog_osd, "uRect"), x0, y0, x1, y1);
+                    p_glUniform4f(uloc(g_prog_osd, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
+                    p_glUniform1f(uloc(g_prog_osd, "uAlpha"), 1.0f);
+                    p_glUniform1f(uloc(g_prog_osd, "uSoftEdge"), 0.0f);
                     p_glBindVertexArray(g_vao);
                     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -2367,11 +2398,11 @@ void gl_canvas_draw_vector_text(int slot, int game_w, int game_h,
     p_glUseProgram(g_prog_osd);
     p_glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, te->tex);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_osd, "uTex"), 0);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uRect"), x0, y0, x1, y1);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
-    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uAlpha"), 1.0f);
-    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uSoftEdge"), 0.0f);
+    p_glUniform1i(uloc(g_prog_osd, "uTex"), 0);
+    p_glUniform4f(uloc(g_prog_osd, "uRect"), x0, y0, x1, y1);
+    p_glUniform4f(uloc(g_prog_osd, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
+    p_glUniform1f(uloc(g_prog_osd, "uAlpha"), 1.0f);
+    p_glUniform1f(uloc(g_prog_osd, "uSoftEdge"), 0.0f);
     p_glBindVertexArray(g_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
 
@@ -2672,11 +2703,11 @@ void draw_osd_quad_uv(GLuint tex, float x_px, float y_px, float w_px, float h_px
     p_glUseProgram(g_prog_osd);
     p_glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, tex);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_osd, "uTex"), 0);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uRect"), x0, y0, x1, y1);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uUVRect"), u0, v0, u1, v1);
-    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uAlpha"), alpha);
-    p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uSoftEdge"), 0.0f);
+    p_glUniform1i(uloc(g_prog_osd, "uTex"), 0);
+    p_glUniform4f(uloc(g_prog_osd, "uRect"), x0, y0, x1, y1);
+    p_glUniform4f(uloc(g_prog_osd, "uUVRect"), u0, v0, u1, v1);
+    p_glUniform1f(uloc(g_prog_osd, "uAlpha"), alpha);
+    p_glUniform1f(uloc(g_prog_osd, "uSoftEdge"), 0.0f);
     p_glBindVertexArray(g_vao);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
     glDisable(GL_BLEND);
@@ -2813,23 +2844,23 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
         p_glActiveTexture(GL_TEXTURE0);
     }
 
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uTex"), 0);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uBgOrigTex"), 1);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uBgHdTex"), 2);
-    p_glUniform2f(p_glGetUniformLocation(g_prog_upscale, "uSrcSize"), (float)src_w, (float)src_h);
-    p_glUniform2f(p_glGetUniformLocation(g_prog_upscale, "uTexSize"),
+    p_glUniform1i(uloc(g_prog_upscale, "uTex"), 0);
+    p_glUniform1i(uloc(g_prog_upscale, "uBgOrigTex"), 1);
+    p_glUniform1i(uloc(g_prog_upscale, "uBgHdTex"), 2);
+    p_glUniform2f(uloc(g_prog_upscale, "uSrcSize"), (float)src_w, (float)src_h);
+    p_glUniform2f(uloc(g_prog_upscale, "uTexSize"),
                   (float)(use_hd_canvas ? g_hd_canvas_tw : src_w),
                   (float)(use_hd_canvas ? g_hd_canvas_th : src_h));
-    p_glUniform2f(p_glGetUniformLocation(g_prog_upscale, "uDstSize"), (float)vw, (float)vh);
-    p_glUniform4f(p_glGetUniformLocation(g_prog_upscale, "uBgRect"),
+    p_glUniform2f(uloc(g_prog_upscale, "uDstSize"), (float)vw, (float)vh);
+    p_glUniform4f(uloc(g_prog_upscale, "uBgRect"),
                   (float)g_bg_dst_x, (float)g_bg_dst_y, (float)g_bg_orig_w, (float)g_bg_orig_h);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uMode"), g_cfg.shader_mode);
-    p_glUniform1f(p_glGetUniformLocation(g_prog_upscale, "uSharp"), g_cfg.sharpen_strength);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uHasHdBg"), use_hd_bg ? 1 : 0);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uUseHdCanvas"), use_hd_canvas ? 1 : 0);
+    p_glUniform1i(uloc(g_prog_upscale, "uMode"), g_cfg.shader_mode);
+    p_glUniform1f(uloc(g_prog_upscale, "uSharp"), g_cfg.sharpen_strength);
+    p_glUniform1i(uloc(g_prog_upscale, "uHasHdBg"), use_hd_bg ? 1 : 0);
+    p_glUniform1i(uloc(g_prog_upscale, "uUseHdCanvas"), use_hd_canvas ? 1 : 0);
     int dialog_bar = (layout != LAYOUT_4_3 && !is_video && g_bot_bar_dialog_mode) ? 1 : 0;
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uLayout"), layout);
-    p_glUniform1i(p_glGetUniformLocation(g_prog_upscale, "uDialogBar"), dialog_bar);
+    p_glUniform1i(uloc(g_prog_upscale, "uLayout"), layout);
+    p_glUniform1i(uloc(g_prog_upscale, "uDialogBar"), dialog_bar);
 
     p_glBindVertexArray(g_vao);
     glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -2851,11 +2882,11 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
             p_glUseProgram(g_prog_osd);
             p_glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, g_remastered_badge_tex);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_osd, "uTex"), 0);
-            p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uRect"), x0, y0, x1, y1);
-            p_glUniform4f(p_glGetUniformLocation(g_prog_osd, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uAlpha"), 1.0f);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_osd, "uSoftEdge"), 0.0f);
+            p_glUniform1i(uloc(g_prog_osd, "uTex"), 0);
+            p_glUniform4f(uloc(g_prog_osd, "uRect"), x0, y0, x1, y1);
+            p_glUniform4f(uloc(g_prog_osd, "uUVRect"), 0.0f, 0.0f, 1.0f, 1.0f);
+            p_glUniform1f(uloc(g_prog_osd, "uAlpha"), 1.0f);
+            p_glUniform1f(uloc(g_prog_osd, "uSoftEdge"), 0.0f);
             p_glBindVertexArray(g_vao);
             glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
             glDisable(GL_BLEND);
@@ -2879,15 +2910,15 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
             p_glUseProgram(g_prog_bloom_ext);
             p_glActiveTexture(GL_TEXTURE0);
             glBindTexture(GL_TEXTURE_2D, g_scene_tex[g_scene_cur_idx]);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_bloom_ext, "uScene"), 0);
-            p_glUniform2f(p_glGetUniformLocation(g_prog_bloom_ext, "uTexelSize"),
+            p_glUniform1i(uloc(g_prog_bloom_ext, "uScene"), 0);
+            p_glUniform2f(uloc(g_prog_bloom_ext, "uTexelSize"),
                           1.0f / (float)vw, 1.0f / (float)vh);
             p_glBindVertexArray(g_vao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
 
             /* 3 iterations of progressive separable H + V Gaussian blur for wide soft halos */
             p_glUseProgram(g_prog_bloom_blur);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_bloom_blur, "uTex"), 0);
+            p_glUniform1i(uloc(g_prog_bloom_blur, "uTex"), 0);
             static const float k_bloom_steps[3] = { 1.0f, 2.2f, 4.0f };
             for (int iter = 0; iter < 3; iter++) {
                 float step = k_bloom_steps[iter];
@@ -2895,7 +2926,7 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
                 p_glBindFramebuffer(GL_FRAMEBUFFER, g_bloom_fbo[1]);
                 glViewport(0, 0, g_bloom_w, g_bloom_h);
                 glBindTexture(GL_TEXTURE_2D, g_bloom_tex[0]);
-                p_glUniform2f(p_glGetUniformLocation(g_prog_bloom_blur, "uDir"),
+                p_glUniform2f(uloc(g_prog_bloom_blur, "uDir"),
                               step / (float)g_bloom_w, 0.0f);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
 
@@ -2903,7 +2934,7 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
                 p_glBindFramebuffer(GL_FRAMEBUFFER, g_bloom_fbo[0]);
                 glViewport(0, 0, g_bloom_w, g_bloom_h);
                 glBindTexture(GL_TEXTURE_2D, g_bloom_tex[1]);
-                p_glUniform2f(p_glGetUniformLocation(g_prog_bloom_blur, "uDir"),
+                p_glUniform2f(uloc(g_prog_bloom_blur, "uDir"),
                               0.0f, step / (float)g_bloom_h);
                 glDrawArrays(GL_TRIANGLES, 0, 3);
             }
@@ -2927,7 +2958,7 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_sidebar, "uTex"), 0);
+            p_glUniform1i(uloc(g_prog_sidebar, "uTex"), 0);
             p_glBindVertexArray(g_vao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
         }
@@ -2955,26 +2986,26 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
             p_glActiveTexture(GL_TEXTURE3);
             glBindTexture(GL_TEXTURE_2D, g_bg_wide_tex);
             p_glActiveTexture(GL_TEXTURE0);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uScene"), 0);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uPrevScene"), 1);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uBloom"), 2);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uOrigTex"), 3);
-            p_glUniform2f(p_glGetUniformLocation(g_prog_post, "uInvSize"), 1.0f / (float)wide_vw, 1.0f / (float)vh);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uTransAlpha"), 1.0f);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uBloomStrength"), 0.0f);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uGradeMode"), g_cfg.color_grade);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uSilhouetteAA"), 0);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uAAStrength"), 0.0f);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uClarity"), g_cfg.clarity_strength);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uFilmic"), g_cfg.filmic_strength);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uDeband"), g_cfg.deband_dither ? 1 : 0);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uAtmosphere"), 0);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uTime"), (float)(SDL_GetTicks() % 3600000u) * 0.001f);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uVignette"), 0.0f);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uVideoEnhance"), 0);
-            p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uCompareSplit"), 0.0f);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uLayout"), LAYOUT_4_3);
-            p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uDialogBar"), 0);
+            p_glUniform1i(uloc(g_prog_post, "uScene"), 0);
+            p_glUniform1i(uloc(g_prog_post, "uPrevScene"), 1);
+            p_glUniform1i(uloc(g_prog_post, "uBloom"), 2);
+            p_glUniform1i(uloc(g_prog_post, "uOrigTex"), 3);
+            p_glUniform2f(uloc(g_prog_post, "uInvSize"), 1.0f / (float)wide_vw, 1.0f / (float)vh);
+            p_glUniform1f(uloc(g_prog_post, "uTransAlpha"), 1.0f);
+            p_glUniform1f(uloc(g_prog_post, "uBloomStrength"), 0.0f);
+            p_glUniform1i(uloc(g_prog_post, "uGradeMode"), g_cfg.color_grade);
+            p_glUniform1i(uloc(g_prog_post, "uSilhouetteAA"), 0);
+            p_glUniform1f(uloc(g_prog_post, "uAAStrength"), 0.0f);
+            p_glUniform1f(uloc(g_prog_post, "uClarity"), g_cfg.clarity_strength);
+            p_glUniform1f(uloc(g_prog_post, "uFilmic"), g_cfg.filmic_strength);
+            p_glUniform1i(uloc(g_prog_post, "uDeband"), g_cfg.deband_dither ? 1 : 0);
+            p_glUniform1i(uloc(g_prog_post, "uAtmosphere"), 0);
+            p_glUniform1f(uloc(g_prog_post, "uTime"), (float)(SDL_GetTicks() % 3600000u) * 0.001f);
+            p_glUniform1f(uloc(g_prog_post, "uVignette"), 0.0f);
+            p_glUniform1i(uloc(g_prog_post, "uVideoEnhance"), 0);
+            p_glUniform1f(uloc(g_prog_post, "uCompareSplit"), 0.0f);
+            p_glUniform1i(uloc(g_prog_post, "uLayout"), LAYOUT_4_3);
+            p_glUniform1i(uloc(g_prog_post, "uDialogBar"), 0);
             p_glBindVertexArray(g_vao);
             glDrawArrays(GL_TRIANGLES, 0, 3);
             if (g_cfg.aspect_mode == ASPECT_16_10) {
@@ -3000,32 +3031,32 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
         glBindTexture(GL_TEXTURE_2D, g_frame_tex);
         p_glActiveTexture(GL_TEXTURE0);
 
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uScene"), 0);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uPrevScene"), 1);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uBloom"), 2);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uOrigTex"), 3);
-        p_glUniform2f(p_glGetUniformLocation(g_prog_post, "uInvSize"), 1.0f / (float)vw, 1.0f / (float)vh);
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uTransAlpha"), trans_alpha);
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uBloomStrength"), bloom_strength);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uGradeMode"), is_video ? GRADE_ORIGINAL : g_cfg.color_grade);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uSilhouetteAA"), (!is_video) ? g_cfg.silhouette_aa : 0);
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uAAStrength"), g_cfg.aa_strength);
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uClarity"), (!is_video) ? g_cfg.clarity_strength : 0.0f);
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uFilmic"), (!is_video) ? g_cfg.filmic_strength : 0.0f);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uDeband"), g_cfg.deband_dither ? 1 : 0);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uAtmosphere"), (!is_video && g_cfg.atmosphere_fx) ? 1 : 0);
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uTime"), (float)(SDL_GetTicks() % 3600000u) * 0.001f);
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uVignette"), vig_strength);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uVideoEnhance"), (is_video && g_cfg.video_enhance) ? 1 : 0);
+        p_glUniform1i(uloc(g_prog_post, "uScene"), 0);
+        p_glUniform1i(uloc(g_prog_post, "uPrevScene"), 1);
+        p_glUniform1i(uloc(g_prog_post, "uBloom"), 2);
+        p_glUniform1i(uloc(g_prog_post, "uOrigTex"), 3);
+        p_glUniform2f(uloc(g_prog_post, "uInvSize"), 1.0f / (float)vw, 1.0f / (float)vh);
+        p_glUniform1f(uloc(g_prog_post, "uTransAlpha"), trans_alpha);
+        p_glUniform1f(uloc(g_prog_post, "uBloomStrength"), bloom_strength);
+        p_glUniform1i(uloc(g_prog_post, "uGradeMode"), is_video ? GRADE_ORIGINAL : g_cfg.color_grade);
+        p_glUniform1i(uloc(g_prog_post, "uSilhouetteAA"), (!is_video) ? g_cfg.silhouette_aa : 0);
+        p_glUniform1f(uloc(g_prog_post, "uAAStrength"), g_cfg.aa_strength);
+        p_glUniform1f(uloc(g_prog_post, "uClarity"), (!is_video) ? g_cfg.clarity_strength : 0.0f);
+        p_glUniform1f(uloc(g_prog_post, "uFilmic"), (!is_video) ? g_cfg.filmic_strength : 0.0f);
+        p_glUniform1i(uloc(g_prog_post, "uDeband"), g_cfg.deband_dither ? 1 : 0);
+        p_glUniform1i(uloc(g_prog_post, "uAtmosphere"), (!is_video && g_cfg.atmosphere_fx) ? 1 : 0);
+        p_glUniform1f(uloc(g_prog_post, "uTime"), (float)(SDL_GetTicks() % 3600000u) * 0.001f);
+        p_glUniform1f(uloc(g_prog_post, "uVignette"), vig_strength);
+        p_glUniform1i(uloc(g_prog_post, "uVideoEnhance"), (is_video && g_cfg.video_enhance) ? 1 : 0);
         float split_x = 0.0f;
         if (g_compare_split_on && !is_video) {
             split_x = g_live_mouse_x / 800.0f;
             if (split_x < 0.06f) split_x = 0.06f;
             if (split_x > 0.94f) split_x = 0.94f;
         }
-        p_glUniform1f(p_glGetUniformLocation(g_prog_post, "uCompareSplit"), split_x);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uLayout"), layout);
-        p_glUniform1i(p_glGetUniformLocation(g_prog_post, "uDialogBar"), dialog_bar);
+        p_glUniform1f(uloc(g_prog_post, "uCompareSplit"), split_x);
+        p_glUniform1i(uloc(g_prog_post, "uLayout"), layout);
+        p_glUniform1i(uloc(g_prog_post, "uDialogBar"), dialog_bar);
 
         p_glBindVertexArray(g_vao);
         glDrawArrays(GL_TRIANGLES, 0, 3);
@@ -3065,8 +3096,8 @@ static void gl_draw_frame_common(int src_w, int src_h, int src_bpp) {
             p_glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ONE, GL_ONE_MINUS_SRC_ALPHA);
             p_glUseProgram(g_prog_solid);
             p_glBindVertexArray(g_vao);
-            GLint loc_rect  = p_glGetUniformLocation(g_prog_solid, "uRect");
-            GLint loc_color = p_glGetUniformLocation(g_prog_solid, "uColor");
+            GLint loc_rect  = uloc(g_prog_solid, "uRect");
+            GLint loc_color = uloc(g_prog_solid, "uColor");
 
             for (int i = 0; i < hcount; i++) {
                 const GameHotspot *h = &hotspots[i];

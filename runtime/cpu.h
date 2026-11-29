@@ -67,6 +67,13 @@ void guest_spin_acquire(uint32_t counter_va);
  * enter() returns 1 if this call acquired it (and must pass that to leave()). */
 int guest_owner_lock_enter(uint32_t counter_va, uint32_t owner_va, uint32_t tid);
 void guest_owner_lock_leave(uint32_t counter_va, uint32_t owner_va, int held);
+/* Win32 CRITICAL_SECTION objects in guest memory (recursive mutexes, created on first
+ * use, slot id in the first dword); runtime/guest_sync.c. */
+void guest_cs_init(uint32_t cs_va);
+void guest_cs_enter(uint32_t cs_va);
+void guest_cs_leave(uint32_t cs_va);
+void guest_cs_delete(uint32_t cs_va);
+uint32_t guest_cs_capacity(void); /* allocated slots (grows in chunks of 1024) */
 
 /* Fatal signal reporter (runtime/crash_handler.c). thread_init() registers the
  * calling thread's guest context and alternate signal stack. */
@@ -811,13 +818,13 @@ static inline uint64_t fpu_to_int(CpuCtx *c, long double v, int bits) {
     return x87_ld_to_int(fpu_round_ld(c, v), bits);
 }
 static inline void fpu_save(CpuCtx *c, uint32_t addr) {
+    /* 32-bit FSAVE image: 28-byte environment (CW, SW, tag word, pointers - zeroed),
+     * then ST(0)..ST(7) as 80-bit values at 28 + i * 10 */
     memset(g_mem + addr, 0, 108);
     mem_w32(addr + 0, c->fpu_cw);
     mem_w32(addr + 4, fpu_get_sw(c));
-    /* Save 8 doubles in slots 28..92 (custom compact layout matching fpu_rstor) */
     for (int i = 0; i < 8; i++) {
-        double d = (double)fpu_st(c, i);
-        mem_wf64(addr + 28 + i * 8, d);
+        mem_wf80(addr + 28u + (uint32_t)i * 10u, fpu_st(c, i));
     }
     /* Intel SDM: FSAVE/FNSAVE re-initializes the FPU after saving state */
     c->fpu_cw = 0x037Fu;
@@ -829,7 +836,7 @@ static inline void fpu_rstor(CpuCtx *c, uint32_t addr) {
     c->fpu_sw = (uint16_t)mem_r32(addr + 4);
     c->fpu_top = (c->fpu_sw >> 11) & 7;
     for (int i = 0; i < 8; i++) {
-        *fpu_st_ptr(c, i) = (long double)mem_rf64(addr + 28 + i * 8);
+        *fpu_st_ptr(c, i) = mem_rf80(addr + 28u + (uint32_t)i * 10u);
     }
 }
 
@@ -849,22 +856,40 @@ static inline void str_movsd(CpuCtx *c) {
     mem_w32(c->edi, mem_r32(c->esi));
     c->esi += (uint32_t)step; c->edi += (uint32_t)step;
 }
+/* Forward rep movs. x86 copies element by element, so a destination that starts inside
+ * the source (0 < edi - esi < n) repeats the first edi - esi bytes (LZ-style
+ * back-references) where memmove would copy the original bytes. */
+static inline void rep_movs_fwd(CpuCtx *c, uint32_t elem) {
+    uint32_t n = c->ecx * elem;
+    uint32_t dist = c->edi - c->esi;
+    if (dist != 0 && dist < n) {
+        for (uint32_t i = 0; i < n; i += elem) {
+            uint32_t v = 0;
+            memcpy(&v, g_mem + (uint32_t)(c->esi + i), elem);
+            memcpy(g_mem + (uint32_t)(c->edi + i), &v, elem);
+        }
+    } else {
+        memmove(g_mem + c->edi, g_mem + c->esi, n);
+    }
+    c->esi += n; c->edi += n; c->ecx = 0;
+}
 static inline void rep_movsb(CpuCtx *c) {
     if (!c->df && c->ecx > 0) {
-        memmove(g_mem + c->edi, g_mem + c->esi, c->ecx);
-        c->esi += c->ecx; c->edi += c->ecx; c->ecx = 0;
+        rep_movs_fwd(c, 1);
     } else {
         while (c->ecx) { str_movsb(c); c->ecx--; }
     }
 }
 static inline void rep_movsw(CpuCtx *c) {
-    while (c->ecx) { str_movsw(c); c->ecx--; }
+    if (!c->df && c->ecx > 0) {
+        rep_movs_fwd(c, 2);
+    } else {
+        while (c->ecx) { str_movsw(c); c->ecx--; }
+    }
 }
 static inline void rep_movsd(CpuCtx *c) {
     if (!c->df && c->ecx > 0) {
-        uint32_t n = c->ecx * 4u;
-        memmove(g_mem + c->edi, g_mem + c->esi, n);
-        c->esi += n; c->edi += n; c->ecx = 0;
+        rep_movs_fwd(c, 4);
     } else {
         while (c->ecx) { str_movsd(c); c->ecx--; }
     }
@@ -892,11 +917,33 @@ static inline void rep_stosb(CpuCtx *c) {
         while (c->ecx) { str_stosb(c); c->ecx--; }
     }
 }
+/* Forward rep stosw/stosd on locals (vectorizable; the guest's memset): stores through
+ * g_mem would otherwise force reloads of c->edi/ecx every element. */
 static inline void rep_stosw(CpuCtx *c) {
-    while (c->ecx) { str_stosw(c); c->ecx--; }
+    if (!c->df && c->ecx > 0) {
+        uint8_t *p = g_mem + c->edi;
+        uint32_t n = c->ecx;
+        uint16_t v = (uint16_t)c->eax;
+        for (uint32_t i = 0; i < n; i++) memcpy(p + (size_t)i * 2u, &v, 2);
+        c->edi += n * 2u; c->ecx = 0;
+    } else {
+        while (c->ecx) { str_stosw(c); c->ecx--; }
+    }
 }
 static inline void rep_stosd(CpuCtx *c) {
-    while (c->ecx) { str_stosd(c); c->ecx--; }
+    if (!c->df && c->ecx > 0) {
+        uint8_t *p = g_mem + c->edi;
+        uint32_t n = c->ecx;
+        uint32_t v = c->eax;
+        if (v == (v & 0xFFu) * 0x01010101u) {
+            memset(p, (int)(v & 0xFFu), (size_t)n * 4u);
+        } else {
+            for (uint32_t i = 0; i < n; i++) memcpy(p + (size_t)i * 4u, &v, 4);
+        }
+        c->edi += n * 4u; c->ecx = 0;
+    } else {
+        while (c->ecx) { str_stosd(c); c->ecx--; }
+    }
 }
 static inline void repe_cmpsb(CpuCtx *c) {
     int32_t step = c->df ? -1 : 1;
