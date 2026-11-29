@@ -1631,6 +1631,13 @@ void com_ddraw_dispatch(CpuCtx *c, uint32_t iface_id, uint32_t slot) {
                 if (s) {
                     if (!s->is_primary && !s->is_backbuffer) {
                         s->hd_asset_id = -2; /* re-check HD match on next Blt */
+                        /* The loading thread unlocks a finished room background 10-300 ms
+                         * before its first Blt: start decoding the HD version right now. */
+                        if (s->width >= 640 && s->height >= 440 && hd_assets_count() > 0) {
+                            gl_renderer_prefetch_hd_background(hd_assets_match_pixels(
+                                g_mem + s->pixels_va, (int)s->width, (int)s->height,
+                                (int)s->pitch, (int)s->bpp));
+                        }
                         s->sprite_cache_count = 0;
                         s->known_cell_w = 0;
                         s->known_cell_h = 0;

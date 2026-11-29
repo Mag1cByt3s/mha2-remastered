@@ -1581,42 +1581,38 @@ static BgTexEntry *bg_cache_acquire(int asset_id) {
         if (e->asset_id < 0 || (victim->asset_id >= 0 && e->last_use < victim->last_use)) victim = e;
     }
 
-    const HdImageRGBA *hd = hd_assets_get_rgba(asset_id);
-    if (!hd || !hd->rgba) return NULL;
+    /* Usually already decoded by the prefetch from the room surface's Unlock */
+    HdImageRGBA hd, wide;
+    if (hd_assets_take_bg(asset_id, &hd, &wide) != 0) return NULL;
+    __atomic_store_n(&victim->asset_id, -1, __ATOMIC_RELAXED);
     if (!victim->hd_tex) glGenTextures(1, &victim->hd_tex);
-    upload_bg_texture(victim->hd_tex, hd);
-    victim->asset_id = asset_id;
-    victim->hd_w = hd->width;
-    victim->hd_h = hd->height;
+    upload_bg_texture(victim->hd_tex, &hd);
+    victim->hd_w = hd.width;
+    victim->hd_h = hd.height;
     victim->last_use = ++g_bg_cache_clock;
 
     /* Optional 16:9 widescreen extended sibling (*_wide.webp) for 4:3 menus */
     victim->wide_has = 0;
-    HdImageRGBA wimg;
-    memset(&wimg, 0, sizeof(wimg));
-    if (hd_assets_decode_wide_rgba(asset_id, &wimg) == 0 && wimg.rgba && wimg.width > 0 && wimg.height > 0) {
-        /* Flip vertically once to match bottom-up FBO orientation used by FS_POST */
-        size_t row_bytes = (size_t)wimg.width * 4u;
-        uint8_t *tmp_row = (uint8_t *)malloc(row_bytes);
-        if (tmp_row) {
-            for (int y = 0; y < wimg.height / 2; y++) {
-                uint8_t *r0 = wimg.rgba + (size_t)y * row_bytes;
-                uint8_t *r1 = wimg.rgba + (size_t)(wimg.height - 1 - y) * row_bytes;
-                memcpy(tmp_row, r0, row_bytes);
-                memcpy(r0, r1, row_bytes);
-                memcpy(r1, tmp_row, row_bytes);
-            }
-            free(tmp_row);
-        }
+    if (wide.rgba && wide.width > 0 && wide.height > 0) {
         if (!victim->wide_tex) glGenTextures(1, &victim->wide_tex);
-        upload_bg_texture(victim->wide_tex, &wimg);
-        victim->wide_w = wimg.width;
-        victim->wide_h = wimg.height;
+        upload_bg_texture(victim->wide_tex, &wide);
+        victim->wide_w = wide.width;
+        victim->wide_h = wide.height;
         victim->wide_has = 1;
     }
-    hd_sprites_free_rgba(&wimg);
-
+    hd_sprites_free_rgba(&hd);
+    hd_sprites_free_rgba(&wide);
+    __atomic_store_n(&victim->asset_id, asset_id, __ATOMIC_RELAXED);
     return victim;
+}
+
+void gl_renderer_prefetch_hd_background(int asset_id) {
+    if (asset_id < 0) return;
+    /* Racy read from a guest thread: a stale answer only costs or skips one prefetch */
+    for (int i = 0; i < BG_TEX_CACHE_SIZE; i++) {
+        if (__atomic_load_n(&g_bg_cache[i].asset_id, __ATOMIC_RELAXED) == asset_id) return;
+    }
+    hd_assets_prefetch_bg(asset_id);
 }
 
 /* Full-resolution GPU texture of an HD background (page reader zoom view). GL thread only. */

@@ -23,18 +23,19 @@ int hd_assets_count(void);
  * Returns asset index >= 0 on match, or -1 if no match. */
 int hd_assets_match_pixels(const void *pixels, int w, int h, int pitch, int bpp);
 
-/* Load full-resolution RGBA pixels for asset index (cached LRU in memory).
- * Returns pointer valid until next hd_assets_get_rgba/shutdown call, or NULL. */
-const HdImageRGBA *hd_assets_get_rgba(int asset_id);
+/* Start decoding background asset_id (and its *_wide sibling) on the background decoder
+ * threads; returns immediately. Any thread. */
+void hd_assets_prefetch_bg(int asset_id);
+/* Full-resolution RGBA of background asset_id and of its optional *_wide sibling (16:9
+ * wings for 4:3 menus, flipped bottom-up; out_wide->rgba NULL if none). Waits for a
+ * running prefetch or decodes now. The caller owns both buffers (hd_sprites_free_rgba).
+ * Returns 0, or -1 if the background cannot be decoded. */
+int hd_assets_take_bg(int asset_id, HdImageRGBA *out_main, HdImageRGBA *out_wide);
 
 /* Return relative asset name (e.g. "x/001/img/objBg.png") for HUD/toast display. */
 const char *hd_assets_get_name(int asset_id);
 /* Absolute path of the HD file (e.g. <hd_dir>/m/017/img/objBg.webp), "" if invalid */
 const char *hd_assets_get_path(int asset_id);
-
-/* Decode optional 16:9 widescreen extended sibling (*_wide.webp / *_wide.png) for 4:3 menus.
- * Returns 0 on success (caller frees via hd_sprites_free_rgba), or -1 if none exists. */
-int hd_assets_decode_wide_rgba(int asset_id, HdImageRGBA *out);
 
 /* ---- Native HD Foreground Sprites, Characters, Inventory & Cursors (hd_assets/sprites/) ---- */
 int hd_sprites_count(void);

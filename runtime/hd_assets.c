@@ -90,9 +90,6 @@ typedef struct HdAssetEntry {
 static HdAssetEntry g_assets[MAX_HD_ASSETS];
 static int g_asset_count = 0;
 
-/* Single active decoded full-res RGBA cache (avoids holding hundreds of 4K PNGs in RAM) */
-static int g_cached_id = -1;
-static HdImageRGBA g_cached_img = { NULL, 0, 0 };
 
 static int has_image_ext(const char *name) {
     const char *dot = strrchr(name, '.');
@@ -110,7 +107,11 @@ static uint8_t *decode_image_ffmpeg(const char *path, int dst_w, int dst_h,
                                     enum AVPixelFormat dst_fmt, int *out_w, int *out_h) {
     AVFormatContext *fmt = NULL;
     if (avformat_open_input(&fmt, path, NULL, NULL) != 0) return NULL;
-    if (avformat_find_stream_info(fmt, NULL) < 0) {
+    /* The image demuxers (webp/png/jpeg/bmp pipes) know the codec at open time;
+     * avformat_find_stream_info() would decode the whole picture once just to probe it,
+     * doubling the cost (~170 ms for a 3200x2400 lossless WebP). */
+    if ((fmt->nb_streams < 1 || fmt->streams[0]->codecpar->codec_id == AV_CODEC_ID_NONE) &&
+        avformat_find_stream_info(fmt, NULL) < 0) {
         avformat_close_input(&fmt);
         return NULL;
     }
@@ -267,6 +268,224 @@ static void scan_dir_recursive(const char *root_dir, const char *rel_prefix) {
     closedir(d);
 }
 
+extern void runtime_unpin_current_thread(void);
+
+/* ---- Background pre-decoder ----
+ * A 4K background (plus its optional *_wide sibling for 4:3 menus) takes 100-200 ms per
+ * image to decode. Two unpinned workers decode both parts in parallel, starting as soon
+ * as the loading thread unlocks the matched room surface (hd_assets_prefetch_bg()), so
+ * the GL thread usually only uploads (hd_assets_take_bg()). Results are handed over and
+ * freed after upload; no CPU copy stays resident. */
+#define BG_DEC_SLOTS   2
+#define BG_DEC_WORKERS 2
+enum { BG_PART_MAIN = 0, BG_PART_WIDE = 1, BG_PARTS = 2 };
+
+typedef struct BgDecSlot {
+    int asset_id;               /* -1 = free */
+    uint32_t gen;               /* bumped on reuse; a worker drops results of an old gen */
+    unsigned todo, done;        /* bitmasks of parts not yet claimed / finished */
+    int waiters;                /* hd_assets_take_bg() callers blocked on this slot */
+    uint64_t seq;               /* last request; newest is decoded first, oldest evicted */
+    HdImageRGBA part[BG_PARTS]; /* rgba NULL: decode failed / no _wide sibling */
+} BgDecSlot;
+
+static BgDecSlot       g_bgdec[BG_DEC_SLOTS];
+static pthread_mutex_t g_bgdec_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_bgdec_work_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_bgdec_done_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t       g_bgdec_thr[BG_DEC_WORKERS];
+static int             g_bgdec_nthr = 0;
+static int             g_bgdec_stop = 0;
+static uint64_t        g_bgdec_seq = 0;
+
+static void bg_slot_free_parts(BgDecSlot *s) {
+    for (int p = 0; p < BG_PARTS; p++) {
+        free(s->part[p].rgba);
+        s->part[p] = (HdImageRGBA){ NULL, 0, 0 };
+    }
+}
+
+/* Decode the *_wide sibling of a background (*_wide.webp/.png/.jpg next to it), flipped
+ * vertically to the bottom-up orientation FS_POST samples it in. NULL if there is none. */
+static uint8_t *decode_wide_sibling(const char *base, int *out_w, int *out_h) {
+    const char *dot = strrchr(base, '.');
+    if (!dot) return NULL;
+    static const char *exts[] = { "webp", "png", "jpg" };
+    for (int i = 0; i < 3; i++) {
+        char wpath[1100];
+        snprintf(wpath, sizeof(wpath), "%.*s_wide.%s", (int)(dot - base), base, exts[i]);
+        struct stat st;
+        if (stat(wpath, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        int w = 0, h = 0;
+        uint8_t *rgba = decode_image_ffmpeg(wpath, 0, 0, AV_PIX_FMT_RGBA, &w, &h);
+        if (!rgba || w <= 0 || h <= 0) {
+            free(rgba);
+            return NULL;
+        }
+        size_t row = (size_t)w * 4u;
+        uint8_t *tmp = (uint8_t *)malloc(row);
+        if (!tmp) {
+            free(rgba);
+            return NULL;
+        }
+        for (int y = 0; y < h / 2; y++) {
+            uint8_t *r0 = rgba + (size_t)y * row;
+            uint8_t *r1 = rgba + (size_t)(h - 1 - y) * row;
+            memcpy(tmp, r0, row);
+            memcpy(r0, r1, row);
+            memcpy(r1, tmp, row);
+        }
+        free(tmp);
+        *out_w = w;
+        *out_h = h;
+        return rgba;
+    }
+    return NULL;
+}
+
+static BgDecSlot *bg_slot_find_locked(int asset_id) {
+    for (int i = 0; i < BG_DEC_SLOTS; i++) {
+        if (g_bgdec[i].asset_id == asset_id) return &g_bgdec[i];
+    }
+    return NULL;
+}
+
+/* Find or start the decode job of asset_id (caller holds g_bgdec_mtx). */
+static BgDecSlot *bg_request_locked(int asset_id) {
+    BgDecSlot *s = bg_slot_find_locked(asset_id);
+    if (!s) {
+        /* Free slot first, else the least recently requested one nobody waits for */
+        for (int i = 0; i < BG_DEC_SLOTS; i++) {
+            BgDecSlot *c = &g_bgdec[i];
+            if (c->waiters > 0) continue;
+            if (!s || c->asset_id < 0 || (s->asset_id >= 0 && c->seq < s->seq)) s = c;
+        }
+        if (!s) return NULL;
+        bg_slot_free_parts(s);
+        s->asset_id = asset_id;
+        s->gen++;
+        s->todo = (1u << BG_PARTS) - 1u;
+        s->done = 0;
+        pthread_cond_broadcast(&g_bgdec_work_cv);
+    }
+    s->seq = ++g_bgdec_seq;
+    return s;
+}
+
+static void *bg_decoder_main(void *arg) {
+    (void)arg;
+    runtime_unpin_current_thread();
+    pthread_mutex_lock(&g_bgdec_mtx);
+    for (;;) {
+        BgDecSlot *s = NULL;
+        while (!g_bgdec_stop) {
+            for (int i = 0; i < BG_DEC_SLOTS; i++) {
+                BgDecSlot *c = &g_bgdec[i];
+                if (c->asset_id >= 0 && c->todo && (!s || c->seq > s->seq)) s = c;
+            }
+            if (s) break;
+            pthread_cond_wait(&g_bgdec_work_cv, &g_bgdec_mtx);
+        }
+        if (g_bgdec_stop) break;
+
+        int part = (s->todo & (1u << BG_PART_MAIN)) ? BG_PART_MAIN : BG_PART_WIDE;
+        s->todo &= ~(1u << part);
+        uint32_t gen = s->gen;
+        char path[1024];
+        snprintf(path, sizeof(path), "%s", g_assets[s->asset_id].full_path);
+        pthread_mutex_unlock(&g_bgdec_mtx);
+
+        int w = 0, h = 0;
+        uint8_t *rgba = (part == BG_PART_MAIN)
+                            ? decode_image_ffmpeg(path, 0, 0, AV_PIX_FMT_RGBA, &w, &h)
+                            : decode_wide_sibling(path, &w, &h);
+
+        pthread_mutex_lock(&g_bgdec_mtx);
+        if (s->gen == gen && !g_bgdec_stop) {
+            s->part[part] = (HdImageRGBA){ rgba, w, h };
+            s->done |= 1u << part;
+            pthread_cond_broadcast(&g_bgdec_done_cv);
+        } else {
+            free(rgba);
+        }
+    }
+    pthread_mutex_unlock(&g_bgdec_mtx);
+    return NULL;
+}
+
+static void bg_decoder_start(void) {
+    for (int i = 0; i < BG_DEC_SLOTS; i++) {
+        g_bgdec[i] = (BgDecSlot){ .asset_id = -1 };
+    }
+    g_bgdec_stop = 0;
+    g_bgdec_nthr = 0;
+    for (int i = 0; i < BG_DEC_WORKERS; i++) {
+        if (pthread_create(&g_bgdec_thr[g_bgdec_nthr], NULL, bg_decoder_main, NULL) == 0) g_bgdec_nthr++;
+    }
+}
+
+static void bg_decoder_stop(void) {
+    pthread_mutex_lock(&g_bgdec_mtx);
+    g_bgdec_stop = 1;
+    pthread_cond_broadcast(&g_bgdec_work_cv);
+    pthread_cond_broadcast(&g_bgdec_done_cv);
+    pthread_mutex_unlock(&g_bgdec_mtx);
+    for (int i = 0; i < g_bgdec_nthr; i++) pthread_join(g_bgdec_thr[i], NULL);
+    g_bgdec_nthr = 0;
+    for (int i = 0; i < BG_DEC_SLOTS; i++) {
+        bg_slot_free_parts(&g_bgdec[i]);
+        g_bgdec[i].asset_id = -1;
+    }
+}
+
+void hd_assets_prefetch_bg(int asset_id) {
+    if (asset_id < 0 || asset_id >= g_asset_count || g_bgdec_nthr == 0) return;
+    pthread_mutex_lock(&g_bgdec_mtx);
+    if (!g_bgdec_stop) bg_request_locked(asset_id);
+    pthread_mutex_unlock(&g_bgdec_mtx);
+}
+
+int hd_assets_take_bg(int asset_id, HdImageRGBA *out_main, HdImageRGBA *out_wide) {
+    *out_main = (HdImageRGBA){ NULL, 0, 0 };
+    *out_wide = (HdImageRGBA){ NULL, 0, 0 };
+    if (asset_id < 0 || asset_id >= g_asset_count) return -1;
+    const HdAssetEntry *e = &g_assets[asset_id];
+    if (g_bgdec_nthr == 0) {
+        /* No worker threads: decode inline */
+        int w = 0, h = 0;
+        out_main->rgba = decode_image_ffmpeg(e->full_path, 0, 0, AV_PIX_FMT_RGBA, &w, &h);
+        if (!out_main->rgba) return -1;
+        out_main->width = w;
+        out_main->height = h;
+        out_wide->rgba = decode_wide_sibling(e->full_path, &out_wide->width, &out_wide->height);
+    } else {
+        pthread_mutex_lock(&g_bgdec_mtx);
+        BgDecSlot *s = NULL;
+        while (!g_bgdec_stop) {
+            s = bg_request_locked(asset_id);
+            if (!s || s->done == (1u << BG_PARTS) - 1u) break;
+            s->waiters++;
+            pthread_cond_wait(&g_bgdec_done_cv, &g_bgdec_mtx);
+            s->waiters--;
+            s = NULL;
+        }
+        if (s && !g_bgdec_stop) {
+            *out_main = s->part[BG_PART_MAIN];
+            *out_wide = s->part[BG_PART_WIDE];
+            s->part[BG_PART_MAIN] = s->part[BG_PART_WIDE] = (HdImageRGBA){ NULL, 0, 0 };
+            s->asset_id = -1;
+        }
+        pthread_mutex_unlock(&g_bgdec_mtx);
+        if (!out_main->rgba) {
+            free(out_wide->rgba);
+            *out_wide = (HdImageRGBA){ NULL, 0, 0 };
+            return -1;
+        }
+    }
+    fprintf(stderr, "[HD] Activated HD background '%s' (%dx%d)\n", e->rel_name, out_main->width, out_main->height);
+    return 0;
+}
+
 static void hd_sprites_init(const char *hd_dir);
 static void hd_sprites_shutdown(void);
 
@@ -294,6 +513,7 @@ int hd_assets_init(const char *hd_dir) {
     if (g_asset_count > 0) {
         fprintf(stderr, "[HD] Indexed %d HD background replacement(s) from '%s'%s\n",
                 g_asset_count, hd_dir, g_cache_dirty ? " (cache updated)" : " (cached)");
+        bg_decoder_start();
     }
     hd_sprites_init(hd_dir);
     return g_asset_count;
@@ -301,13 +521,7 @@ int hd_assets_init(const char *hd_dir) {
 
 void hd_assets_shutdown(void) {
     hd_sprites_shutdown();
-    if (g_cached_img.rgba) {
-        free(g_cached_img.rgba);
-        g_cached_img.rgba = NULL;
-    }
-    g_cached_img.width = 0;
-    g_cached_img.height = 0;
-    g_cached_id = -1;
+    bg_decoder_stop();
     g_asset_count = 0;
 }
 
@@ -399,30 +613,6 @@ int hd_assets_match_pixels(const void *pixels, int w, int h, int pitch, int bpp)
     return -1;
 }
 
-const HdImageRGBA *hd_assets_get_rgba(int asset_id) {
-    if (asset_id < 0 || asset_id >= g_asset_count) return NULL;
-    if (g_cached_id == asset_id && g_cached_img.rgba) {
-        return &g_cached_img;
-    }
-    if (g_cached_img.rgba) {
-        free(g_cached_img.rgba);
-        g_cached_img.rgba = NULL;
-    }
-    g_cached_id = -1;
-
-    const HdAssetEntry *e = &g_assets[asset_id];
-    int nw = 0, nh = 0;
-    uint8_t *rgba = decode_image_ffmpeg(e->full_path, 0, 0, AV_PIX_FMT_RGBA, &nw, &nh);
-    if (!rgba) return NULL;
-
-    g_cached_img.rgba = rgba;
-    g_cached_img.width = nw;
-    g_cached_img.height = nh;
-    g_cached_id = asset_id;
-    fprintf(stderr, "[HD] Activated HD background '%s' (%dx%d)\n", e->rel_name, nw, nh);
-    return &g_cached_img;
-}
-
 const char *hd_assets_get_name(int asset_id) {
     if (asset_id < 0 || asset_id >= g_asset_count) return "";
     return g_assets[asset_id].rel_name;
@@ -431,34 +621,6 @@ const char *hd_assets_get_name(int asset_id) {
 const char *hd_assets_get_path(int asset_id) {
     if (asset_id < 0 || asset_id >= g_asset_count) return "";
     return g_assets[asset_id].full_path;
-}
-
-int hd_assets_decode_wide_rgba(int asset_id, HdImageRGBA *out) {
-    if (!out || asset_id < 0 || asset_id >= g_asset_count) return -1;
-    const char *base = g_assets[asset_id].full_path;
-    const char *dot = strrchr(base, '.');
-    if (!dot) return -1;
-    size_t stem_len = (size_t)(dot - base);
-    if (stem_len + 16 >= 1024) return -1;
-    static const char *exts[] = { "webp", "png", "jpg" };
-    struct stat st;
-    for (int i = 0; i < 3; i++) {
-        char wpath[1024];
-        snprintf(wpath, sizeof(wpath), "%.*s_wide.%s", (int)stem_len, base, exts[i]);
-        if (stat(wpath, &st) == 0 && S_ISREG(st.st_mode)) {
-            int nw = 0, nh = 0;
-            uint8_t *rgba = decode_image_ffmpeg(wpath, 0, 0, AV_PIX_FMT_RGBA, &nw, &nh);
-            if (!rgba || nw <= 0 || nh <= 0) {
-                free(rgba);
-                return -1;
-            }
-            out->rgba = rgba;
-            out->width = nw;
-            out->height = nh;
-            return 0;
-        }
-    }
-    return -1;
 }
 
 /* ============================================================================
@@ -522,8 +684,6 @@ static void predec_clear_locked(void) {
         g_predec[i].w = g_predec[i].h = 0;
     }
 }
-
-extern void runtime_unpin_current_thread(void);
 
 static void *predec_worker_main(void *arg) {
     (void)arg;

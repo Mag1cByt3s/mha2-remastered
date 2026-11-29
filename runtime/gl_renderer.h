@@ -184,6 +184,9 @@ void gl_renderer_set_hd_background(int asset_id, const void *orig_pixels,
                                    int w, int h, int pitch, int bpp,
                                    int dst_x, int dst_y);
 void gl_renderer_clear_hd_background(void);
+/* Start decoding an HD background that is about to be shown (e.g. on Unlock of the room
+ * surface) unless it is already uploaded. Any thread. */
+void gl_renderer_prefetch_hd_background(int asset_id);
 
 /* Persistent 4K GPU DirectDraw Canvas (mirrors primary=0 & backbuffer=1 in exact painter's order) */
 void gl_canvas_colorfill(int slot, int game_w, int game_h,
