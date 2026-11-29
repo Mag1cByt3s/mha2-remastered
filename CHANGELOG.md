@@ -4,6 +4,20 @@ All notable changes to the **Moorhuhn Adventure 2: Der Fluch des Goldes — Nati
 
 ---
 
+## [v5.6.3 — Faster Room Changes, x86 & Win32 Accuracy Fixes] (2026-11-29)
+
+### Improvements
+- **Room Changes Without the Freeze**: entering a room or menu froze the game for **270–930 ms** while its 4K background was decoded on the game's main thread, and the 16:9 menu wings (`*_wide`) were decoded only after the main picture. Half of that time was wasted: every HD image was decoded twice, once just to read its format. Images are now decoded once, which also makes HD sprites load about twice as fast. Backgrounds are decoded on two background threads (picture and wings in parallel), starting as soon as the game has loaded the room, before it is shown. Measured freeze: rooms **22–93 ms**, the main menu ~290 ms instead of 935 ms, chapter selection ~200 ms instead of 745 ms. The decoded copy (30–70 MB) is no longer kept in RAM after the upload to the GPU.
+- **Fewer Driver Calls per Frame**: the renderer looked up its ~90 shader parameters by name on every draw, several times per sprite. The positions are now looked up once and cached.
+
+### Fixes
+- **Locks That Could Stop Locking**: the game's critical sections lived in a fixed pool of 1023 slots. Sections the game frees without deleting them used up slots forever, and once the pool was full, locking silently did nothing, so threads could corrupt shared data. The pool now grows as needed (up to 65535) and logs a warning if it ever runs out (`tests/test_guest_cs.c`).
+- **x86 Copy Instruction With Overlap**: `rep movs` with a destination inside its source repeats the start of the source on real CPUs (the classic decompression trick); the runtime copied the original bytes instead. It now behaves like the CPU. `rep stos` (the game's `memset`) got a faster path. Both are checked against a per-element model in `tests/test_cpu_semantics.c`.
+- **Full x87 Precision Kept in Math Error Handling**: saving and restoring the FPU state (`fsave`/`frstor`) rounded every register to 64-bit doubles. It now uses the real 80-bit layout.
+- **Smaller Win32 / DirectSound Corrections**: wait timeouts no longer stretch or shrink when the system clock changes (NTP, suspend); `SetFilePointer` combines 64-bit offsets correctly; `Lock` with `DSBLOCK_FROMWRITECURSOR` starts at the write cursor instead of the play cursor; the audio thread flushes tiny denormal values to zero, so reverb and EQ tails cannot slow it down after loud passages.
+
+---
+
 ## [v5.6.2 — Clean Audio Limiter, Multi-Core HD Cutscenes, Complete Windows-1252 Text] (2026-11-29)
 
 ### Fixes

@@ -95,7 +95,7 @@ Ein vollständiger **eigenständiger x86-32-zu-Linux-x86_64 Static Recompiler** 
   - **Weiche 210 ms Cubic-Ease-Out-Raumblenden**: Zero-Copy-Dual-FBO-Übergänge zwischen Räumen und Menüs.
 
 - **Neuronale 4K-Hintergründe + 4×-RGBA-Sprites (`F6`)** ([runtime/hd_assets.c](runtime/hd_assets.c), [tools/upscale_transformer.py](tools/upscale_transformer.py)):
-  - 4K-Hintergründe (`3200×1800` / `3200×2400`, `4x-ClearRealityV1`) sowohl für Menüs (`800×600`) als auch für Spielräume (`800×450`), dazu 4×-RGBA-Charaktere, Requisiten, Inventarsymbole, Buttons und Cursor (`hd_assets/sprites/`), mehrteilige Animationsstreifen Bild für Bild hochskaliert. Verlustfreie WebP-Dateien, O(1)-dimensionsgruppierter LRU-GPU-Cache, Vorab-Dekodierung im Hintergrund und Festplatten-Indexcache für sofortigen Start; Widescreen-Hauptmenü mit erweiterten 4K-Seitenflügeln.
+  - 4K-Hintergründe (`3200×1800` / `3200×2400`, `4x-ClearRealityV1`) sowohl für Menüs (`800×600`) als auch für Spielräume (`800×450`), dazu 4×-RGBA-Charaktere, Requisiten, Inventarsymbole, Buttons und Cursor (`hd_assets/sprites/`), mehrteilige Animationsstreifen Bild für Bild hochskaliert. Verlustfreie WebP-Dateien, O(1)-dimensionsgruppierter LRU-GPU-Cache, Vorab-Dekodierung im Hintergrund (Raum-Hintergründe auf zwei eigenen Threads, sobald der Raum geladen ist) und Festplatten-Indexcache für sofortigen Start; Widescreen-Hauptmenü mit erweiterten 4K-Seitenflügeln.
 
 - **Monitor-DPI-Vektortext & Untertitel (`F5`)** & **High-Refresh-Cursor (`F10`)**:
   - Gestochen scharfer TrueType-Vektortext in nativer Monitor-Auflösung (nach dem Post-FX gerendert, Schriftstil `Clean Sans` / `Adventure Serif`) sowie ein entkoppelter 4×-HD-Cursor mit voller Monitor-Bildwiederholrate (120/144/240 Hz).
@@ -426,7 +426,7 @@ A full **standalone x86-32 to native Linux x86_64 static recompiler** and **mode
   - **Smooth 210 ms Cubic Ease-Out Room Crossfades**: zero-copy dual-FBO transitions between rooms and menus.
 
 - **Neural 4K Backgrounds + 4× RGBA Sprites (`F6`)** ([runtime/hd_assets.c](runtime/hd_assets.c), [tools/upscale_transformer.py](tools/upscale_transformer.py)):
-  - 4K (`3200×1800` / `3200×2400`, `4x-ClearRealityV1`) backgrounds for both menus (`800×600`) and gameplay rooms (`800×450`), plus 4× RGBA characters, props, inventory icons, buttons, and cursors (`hd_assets/sprites/`), with multi-frame animation strips upscaled frame by frame. Lossless WebP files, an O(1) dimension-bucketed LRU GPU cache, background pre-decoding and an on-disk index cache for instant startup; widescreen main menu with extended 4K side wings.
+  - 4K (`3200×1800` / `3200×2400`, `4x-ClearRealityV1`) backgrounds for both menus (`800×600`) and gameplay rooms (`800×450`), plus 4× RGBA characters, props, inventory icons, buttons, and cursors (`hd_assets/sprites/`), with multi-frame animation strips upscaled frame by frame. Lossless WebP files, an O(1) dimension-bucketed LRU GPU cache, background pre-decoding (room backgrounds on two worker threads as soon as the room is loaded) and an on-disk index cache for instant startup; widescreen main menu with extended 4K side wings.
 
 - **Native Monitor-DPI Vector Text & Subtitles (`F5`)** & **High-Refresh Decoupled Cursor (`F10`)**:
   - Crisp native monitor-DPI TrueType text rendered post-FX (font style `Clean Sans` / `Adventure Serif`), plus a 4× HD decoupled cursor rendered at full monitor refresh rate (120/144/240Hz).

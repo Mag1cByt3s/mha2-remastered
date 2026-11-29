@@ -75,7 +75,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 
 ### Native Runtime (`runtime/`)
 - `runtime/guest_mem.c`: 4 GiB `PROT_NONE` guest window with 1.5 GiB committed, 24-bin segregated free-list `guest_alloc()` (64-step best-fit + same-bin first-fit fallback), `--strict-mem` NULL page (`runtime_mem_protect_null_page()`).
-- `runtime/guest_sync.c`: atomic replacement protocol for the game's MetaSpinLock (`guest_spin_acquire()`, `guest_owner_lock_enter/leave()`).
+- `runtime/guest_sync.c`: atomic replacement protocol for the game's MetaSpinLock (`guest_spin_acquire()`, `guest_owner_lock_enter/leave()`), Win32 critical sections (`guest_cs_*()`, growable pool).
 - `runtime/crash_handler.c`: fatal-signal reporter (guest fault region, registers, `sub_<VA>` call stack, `mha2_crash.log`), `guest_divide_error()`.
 - `runtime/input_replay.c`, `runtime/input_replay.h`: `--record`/`--replay` engine (docs/REPLAY.md), quick save/load macros (slot 9, ownership hash `<game dir>/mha2_quicksave.id`), shared guest input entry points (`win32_input_mouse_move/button()`, `win32_input_text()`).
 - `runtime/input_bindings.c`, `runtime/input_bindings.h`: rebindable hotkeys/controller buttons (`bind_*`/`pad_*` ini keys, `F1 → 4. CONTROLS`).
@@ -85,7 +85,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 - `runtime/runtime.h`: Shared `EngineConfig g_cfg`, guest/runtime state declarations, cross-module hooks.
 - `runtime/win32_kernel.c`: Win32 threads, events/semaphores/mutexes, handles (locked `ThreadObj`/`SyncObj` refcounting), GL-thread-guarded `ExitProcess`/`TerminateProcess`, case-insensitive VFS/save paths, file I/O, timers.
 - `runtime/win32_ddraw.c`: DirectDraw 7 surfaces, hardware-accelerated/emulated blits, RLE sprite hooks (`hook_rle_both`, `hook_rle_common`), `surface_blt()`, palette/color-key conversion, decoupled cursor tracking (1-frame, 2-frame horizontal `mc*`, 2-frame vertical `cuHelp`).
-- `runtime/hd_assets.c`, `runtime/hd_assets.h`: `HDS5` 24×24 signature matching (`is_small_prop`, low-opacity fallback), 4K WebP background & sprite index caches (`.hd_index.cache`, `.hd_sprite_index.cache`), strip cell auto-discovery (`hd_sprites_find_strip_cell()`), background preloader thread, sprite room allowlisting (`sprite_allowed_in_active_room()`).
+- `runtime/hd_assets.c`, `runtime/hd_assets.h`: `HDS5` 24×24 signature matching (`is_small_prop`, low-opacity fallback), 4K WebP background & sprite index caches (`.hd_index.cache`, `.hd_sprite_index.cache`), strip cell auto-discovery (`hd_sprites_find_strip_cell()`), room-sprite pre-decoder thread, background decoder threads (`hd_assets_prefetch_bg()` from the room surface `Unlock`, `hd_assets_take_bg()` on the GL thread), sprite room allowlisting (`sprite_allowed_in_active_room()`).
 - `runtime/gl_renderer.c`, `runtime/gl_renderer.h`: OpenGL 3.3 Core renderer, 4K HD canvas FBO, procedural 3D brushed-gold Main Menu `"REMASTERED"` badge overlay, shaders (Bicubic CAS, Lanczos, Edge Smooth, FSR1, CRT, Bloom, Color Grading), widescreen `16:10`/`16:9` HUD/dialog split composition (`uDialogBar`, `g_top_bar_has_buttons`, `gl_renderer_clamp_gamepad_cursor()`), settings persistence (`gl_config_load/save()`), vector typography (`SDL2_ttf`), GPU post-FX & compare split-screen (`F2`), decoupled cursor, hotspot overlay, `gl_renderer_is_gl_thread()`.
 - `runtime/game_patches.c`: Original 2005 game bugfixes (`game_patches_install()` via `install_patch()`: spinlock CPU burn, savegame EOF hang, loading sleep throttle, null derefs, handle leaks), hot-path native replacements, read-only Main Menu detector (`game_is_main_menu_active()`), and exact read-only scene-graph hotspot collector (`game_collect_room_hotspots()`).
 - `runtime/win32_user_gdi.c`: SDL2 window/event loop, focus-loss QoL reset (`clear_held_qol_keys()`), input state, atomic audio hotkey updates (`F7`/`F8`/`F9`), GDI font/TextOutA hooking (Windows-1252 → UTF-8, `find_system_ttf()`), gamepad cursor emulation.
@@ -109,7 +109,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 
 ### Tests & Docs (`tests/`, `docs/`)
 - `tests/test_update.sh` (`make test`): updater scenarios on throwaway git repos with a stub build.
-- `tests/test_*.c` (`make test`): guest sync, guest memory & crash reports, x86 semantics (div/idiv vs `__int128`, `FIST` vs host x87, `nf_*` vs `alu_*`), input bindings, text wrap.
+- `tests/test_*.c` (`make test`): guest sync, critical sections, guest memory & crash reports, x86 semantics (div/idiv vs `__int128`, `FIST` vs host x87, `nf_*` vs `alu_*`, `rep movs/stos` vs per-element loop, FSAVE layout), input bindings, text wrap, audio limiter, Windows-1252 table.
 - `tests/replay/*.rec`: replay scripts (boot, new game, overlays, quick save, controls, controller, overlay text, Tab focus after loading).
 - `docs/REPLAY.md` (script syntax), `docs/INSTALL.md` (split release), `docs/STEAM_DECK.md`, `docs/PLAN.md` (engineering plan/status).
 
@@ -174,7 +174,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 
 12. **Input Injection (`runtime/input_replay.c`):**
     - Never `SDL_PushEvent` an `SDL_TEXTINPUT` (sdl2-compat crashes); use `win32_input_text()`. Injected key/pad events carry the real window ID and are recognized via the signature FIFO.
-    - Injected mouse moves must travel in ≤48 px steps (`inject_move_to()`): the game drops large single DirectInput deltas. The game only accepts clicks on an already-hovered target (`click`/`clickspot` hover 250 ms).
+    - Injected mouse moves must glide in ≤48 px steps spread over frames (`inject_move_to()` + `glide_step()`, one step per 16 ms): the game drops large single DirectInput deltas, and depending on its frame timing also several steps read in the same frame. The game only accepts clicks on an already-hovered target (`click`/`clickspot` hover 250 ms).
     - Macros (quick save/load) must never `_exit`; failures go through `macro_end()`. Quick save may only write slot 9 if it is empty or hash-matches `mha2_quicksave.id`.
 
 13. **Key Messages (`runtime/win32_user_gdi.c`):** `WM_KEYDOWN`/`WM_KEYUP` `lParam` must stay Windows-accurate (`sdl_key_lparam()`: scan code + extended bit 24 for the cursor/navigation block). The game builds key codes as `vk | 0x10000 | (lParam & 0x01000000)`; cursor-key scenes bind the arrows only with bit 24 set, while GUI code masks it off (`& 0xfeffffff` / `& 0xffffff`).

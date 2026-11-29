@@ -240,54 +240,91 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
 ### Medium — stalls, latent correctness
 
 #### E4. Room-change stall on the GL thread (`runtime/hd_assets.c`, `runtime/gl_renderer.c`)
-- [ ] On a `bg_cache_acquire()` miss the 4K background is decoded synchronously on the GL
-      thread, mipmapped, and the `_wide` sibling is decoded + vertically flipped on the CPU too.
-      The pre-decoder thread only handles sprites. The decoded CPU copy (`g_cached_img`, ~64 MB)
-      is kept after upload. Fix: pre-decode backgrounds off-thread, flip via UVs, drop the CPU copy.
+- [x] On a `bg_cache_acquire()` miss the 4K background was decoded synchronously on the GL
+      thread (= the game's main thread), the `_wide` sibling decoded + vertically flipped after
+      it, and the decoded CPU copy (`g_cached_img`, 30–70 MB) kept after upload. Measured:
+      **270–930 ms frozen game per room / menu change** (3200×2400 + 4268×2400 menus worst).
+- [x] Root cause of half the decode time: `avformat_find_stream_info()` decoded every image
+      once just to probe it (165 of 331 ms for `x/001/img/objBg.webp`). The image demuxers
+      (webp/png/jpeg/bmp) know the codec at open, so `decode_image_ffmpeg()` now probes only
+      when the codec is unknown — this halves every HD image decode (sprites, pre-decoder,
+      index build).
+- [x] Fix: two unpinned background-decoder threads (`hd_assets_prefetch_bg()` /
+      `hd_assets_take_bg()`) decode main image and `_wide` sibling in parallel (flip done
+      there). The loading thread's `Unlock` of a matched room surface starts the job
+      10–300 ms before the first `Blt` (`gl_renderer_prefetch_hd_background()`, skipped when
+      already in the GPU cache). Buffers are freed right after upload.
+- [x] Measured (GL-thread block per miss, before → after): `x/001` menu 935 → ~290 ms,
+      `x/006` 745 → ~200 ms, `l/001` 268 → 22 ms, `l/005` 293 → 93 ms.
+- [ ] Remaining: `glGenerateMipmap` is synchronous on NVIDIA (20–45 ms per 4K texture); the
+      menus' 4268×2400 `_wide` decode (~190 ms) only gets 10–60 ms of head start. Possible
+      follow-ups: CPU mip chain in the workers, prefetch `x/001` at startup.
 
 #### E5. Critical-section pool exhaustion is silent (`runtime/win32_kernel.c`)
-- [ ] `get_or_init_cs()` returns NULL once 1023 slots are used (objects freed without
-      `DeleteCriticalSection` leak a slot), and Enter/Leave then silently become no-ops.
-      Fix: growable pool, or at least a one-time loud warning.
+- [x] `get_or_init_cs()` returned NULL once 1023 slots were used (objects freed without
+      `DeleteCriticalSection` leak a slot), and Enter/Leave then silently became no-ops.
+- [x] Fix: the pool moved to `runtime/guest_sync.c` (`guest_cs_init/enter/leave/delete()`),
+      grows in chunks of 1024 up to 65535 slots (lock-free lookup, free-slot hint, log line on
+      each doubling) and prints one `ERROR` if even that is exhausted.
+- [x] Verified: `tests/test_guest_cs.c` (`make test`): 8 threads × 20000 recursive enters
+      without a lost update, 5000 never-deleted sections all lock, deleted slots are reused,
+      the hard cap does not crash.
 
 #### E6. `rep movsb/movsd` use `memmove` (`runtime/cpu.h`)
-- [ ] For overlapping forward copies (`0 < edi - esi < n`) x86 replicates the pattern
-      (LZ-style back-references); `memmove` does not. Fix: overlap check → element loop.
+- [x] For overlapping forward copies (`0 < edi - esi < n`) x86 replicates the pattern
+      (LZ-style back-references); `memmove` does not. Fix: `rep_movs_fwd()` copies element by
+      element when the destination starts inside the source, `memmove` otherwise; `rep movsw`
+      got the same fast path.
+- [x] Verified: `tests/test_cpu_semantics.c` `[str]`: 20000 random `rep movs/stos` (≈3600
+      overlapping) identical to the per-element `str_*` loop; fails with the old `memmove`.
 
 ### Low — performance polish & hardening
 
 #### E7. Per-draw `glGetUniformLocation` (`runtime/gl_renderer.c`)
-- [ ] 91 call sites, 5 string lookups per sprite quad. Cache locations once after linking.
+- [x] 89 call sites, 5 string lookups per sprite quad. Fix: `uloc()` caches the location
+      per (program, name literal) in a 256-entry table (46 distinct pairs), reset when the
+      programs are deleted at shutdown.
 
 #### E8. `rep stosd/stosw` scalar loops (`runtime/cpu.h`)
-- [ ] 114 lifted call sites (the game's `memset`); writes through `g_mem` force reloads of
-      `c->edi/ecx/df` every iteration. Fix: forward fast path on locals (vectorizable).
+- [x] 114 lifted call sites (the game's `memset`); writes through `g_mem` forced reloads of
+      `c->edi/ecx/df` every iteration. Fix: forward fast path on locals (`memset` for
+      byte-uniform `eax`, vectorizable loop otherwise). Covered by `[str]` above.
 
 #### E9. Denormals on the audio thread (`runtime/win32_dsound.c`)
-- [ ] Reverb comb/allpass and biquad states decay into denormals after loud → silent
-      transitions. Fix: set FTZ/DAZ (MXCSR) once in the audio callback.
+- [x] Reverb comb/allpass and biquad states decay into denormals after loud → silent
+      transitions. Fix: FTZ/DAZ (MXCSR) set on the first callback of each audio thread
+      (the one-time flag is now thread-local, so a reopened device is unpinned too).
 
 #### E10. Monotonic waits (`runtime/win32_kernel.c`)
-- [ ] `make_abs_timeout()` uses `CLOCK_REALTIME`; NTP/clock changes stretch or cut guest
-      `WaitForSingleObject` timeouts. Fix: condvars with `CLOCK_MONOTONIC`.
+- [x] `make_abs_timeout()` used `CLOCK_REALTIME`; NTP/clock changes stretched or cut guest
+      `WaitForSingleObject` timeouts. Fix: thread/event/semaphore/mutex condvars are created
+      with `CLOCK_MONOTONIC` (`init_wait_cond()`), deadlines use the same clock.
 
 #### E11. `SetFilePointer` sign extension (`runtime/win32_kernel.c`)
-- [ ] With `lpDistanceToMoveHigh` set, the low dword is sign-extended before OR-ing the high
-      dword. Harmless for this game's files, but wrong. Fix: `(uint32_t)dist | high << 32`.
+- [x] With `lpDistanceToMoveHigh` set, the low dword was sign-extended before OR-ing the high
+      dword. Harmless for this game's files, but wrong. Fix: `high << 32 | (uint32_t)low`.
 
 #### E12. `fpu_save`/`fpu_rstor` use doubles (`runtime/cpu.h`)
-- [ ] Stores ST(i) as 64-bit doubles in a custom layout instead of the 80-bit FSAVE layout
-      (offset 28 + i·10); one call site. Fix: `mem_wf80`/`mem_rf80`.
+- [x] Stored ST(i) as 64-bit doubles in a custom layout instead of the 80-bit FSAVE layout;
+      the one call site (CRT math-error path: save, call handler, restore) lost 11 mantissa
+      bits of every live x87 register. Fix: `mem_wf80`/`mem_rf80` at 28 + i·10.
+- [x] Verified: `tests/test_cpu_semantics.c` `[fsave]`: layout and exact 80-bit round trip.
 
 #### E13. `DSBLOCK_FROMWRITECURSOR` (`runtime/win32_dsound.c`)
-- [ ] `Lock()` uses the play cursor instead of the reported write cursor (play + 2048).
+- [x] `Lock()` used the play cursor instead of the reported write cursor (play + 2048).
+      Fix: `ds_play_cursor()`/`ds_write_cursor()` shared with `GetCurrentPosition`.
 
-#### E14. Replay flake: main-menu click after `quicksave` (`tests/replay/smoke_newgame.rec`)
-- [ ] Found while verifying E2/E3: in `tools/regress.sh` runs where `smoke_newgame` follows
-      `quicksave`, its first main-menu click (line 14, `click 60 553`) is sometimes ignored and the
-      wait for `x/006` times out. Reproduced 2/2 with the **pre-E2 binary** (`4634fae`) and the
-      current one under the same conditions, so it predates this audit; it showed up while another
-      game (Steam + GameMode, `libgamemodeauto` preload) was running, and `smoke_newgame` alone
-      passed 9/9; with the other game closed the full suite passed 16/16 (2026-11-29,
-      v5.6.2 release run), which points at CPU-0 contention. Next step: log hover/press delivery in `input_replay.c` around the click and
-      check whether the game's menu drops the press under CPU-0 contention.
+#### E14. Replay flake: main-menu click ignored (`tests/replay/*.rec`, `runtime/input_replay.c`)
+- [x] Found while verifying E2/E3: the first main-menu click (`click 60 553`) was sometimes
+      ignored and the wait for `x/006` timed out. On 2026-11-29 it became deterministic (6/16
+      failing, also with the unchanged v5.6.2 runtime), which made it debuggable.
+- [x] Root cause (harness, not runtime): `inject_move_to()` queued all ≤48 px steps of a move
+      at once, so the game read them in one `GetDeviceData` call (24 events in one frame) and,
+      depending on its frame timing, dropped the whole motion like one large jump: the cursor
+      stayed at 0,0 and the click landed on nothing. The same path as separate moves 60 ms apart
+      always worked.
+- [x] Fix: moves glide, one ≤48 px step every 16 ms (`glide_step()` in `input_replay_poll()`);
+      the script clock holds while gliding, so a click's 250 ms hover starts on arrival, and a
+      `button` with coordinates glides there first. The intro skip in `smoke_newgame`,
+      `controller` and `quicksave` waits with `wait interactive 60` instead of a fixed 11 s
+      (a skip click landing between two dialogue lines is lost; the monologue then ends on its own).
