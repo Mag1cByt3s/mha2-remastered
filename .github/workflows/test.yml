@@ -1,0 +1,32 @@
+# Unit & stress tests (make test) on every push and pull request.
+# Needs no game files: the runtime itself cannot be built here (recomp/gen/ is generated
+# from the user's mha2.exe and never committed); the replay suite runs locally only.
+name: test
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc make pkg-config \
+            libsdl2-dev libsdl2-ttf-dev libavformat-dev libavcodec-dev \
+            libswscale-dev libavutil-dev libgl-dev fonts-dejavu-core
+
+      - name: make test
+        env:
+          MHA2_FONT_PATH: /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf  # test_text_wrap
+        run: |
+          git config --global user.name "CI"
+          git config --global user.email "ci@localhost"
+          make -j"$(nproc)" test

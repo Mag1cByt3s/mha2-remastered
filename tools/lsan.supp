@@ -1,0 +1,4 @@
+# LeakSanitizer suppressions for sanitizer builds (make SANITIZE=address,...).
+# Signal stacks of guest threads that are still running when the game ends via
+# ExitProcess (crash_handler_thread_exit() frees them on a normal thread exit).
+leak:crash_handler_thread_init

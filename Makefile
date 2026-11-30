@@ -21,6 +21,17 @@ CFLAGS_GEN    := $(CFLAGS_COMMON) -Wno-unused-label -Wno-unused-variable -Wno-pa
 # -rdynamic exports sub_<VA> symbols so crash backtraces name the guest functions
 LDFLAGS       := $(SDL_LIBS) -lpthread -lm -rdynamic
 
+# Sanitizer builds instrument the runtime and the unit tests (not the generated code,
+# which would make replays far too slow). Use a separate build dir and binary, e.g.
+#   make SANITIZE=address,undefined BUILD_DIR=work/build_asan TARGET=work/mha2_asan
+#   MHA2_BIN=work/mha2_asan tools/regress.sh
+SANITIZE ?=
+ifneq ($(strip $(SANITIZE)),)
+SAN_FLAGS     := -fsanitize=$(SANITIZE) -fno-omit-frame-pointer -g
+CFLAGS_RT     += $(SAN_FLAGS)
+LDFLAGS       += $(SAN_FLAGS)
+endif
+
 RT_SRCS := \
 	runtime/main.c \
 	runtime/cpu.c \
@@ -88,7 +99,7 @@ $(TARGET): $(RT_OBJS) $(GEN_OBJS)
 
 # Standalone runtime unit/stress tests (no SDL, no recomp/gen/ required)
 TESTS := $(BUILD_DIR)/test_guest_sync $(BUILD_DIR)/test_guest_cs $(BUILD_DIR)/test_guest_mem $(BUILD_DIR)/test_cpu_semantics $(BUILD_DIR)/test_input_bindings $(BUILD_DIR)/test_text_wrap $(BUILD_DIR)/test_audio_limiter $(BUILD_DIR)/test_cp1252
-TEST_CFLAGS := -O2 -g -Wall -Wextra -Iruntime
+TEST_CFLAGS := -O2 -g -Wall -Wextra -Iruntime $(SAN_FLAGS)
 
 test: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; $$t; done
