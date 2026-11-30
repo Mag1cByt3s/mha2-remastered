@@ -335,3 +335,47 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
       `button` with coordinates glides there first. The intro skip in `smoke_newgame`,
       `controller` and `quicksave` waits with `wait interactive 60` instead of a fixed 11 s
       (a skip click landing between two dialogue lines is lost; the monologue then ends on its own).
+
+## Phase F — Follow-ups after the audit (2026-11-29)
+
+#### F1. Sprite decode stalls on the game thread (`runtime/hd_assets.c`, `runtime/gl_renderer.c`)
+- [x] Measured (`smoke_newgame`): 76 HD sprites decoded synchronously on the GL/game thread on
+      first draw, 427 ms in total, up to 17 ms each (= a dropped frame). Causes: one
+      pre-decoder thread working through the room set in file order (`l/001` has 107 sprites,
+      it had 96 slots), character (`s/`) and UI (`g/`) sprites never pre-decoded, the cursor
+      path re-decoding on every hover-frame switch, `glGetIntegerv` per upload.
+- [x] Fix: decoder pool, 3 unpinned workers, priorities demand > animation look-ahead > room set >
+      UI set. The room set starts at the room surface's `Unlock` (with the background
+      prefetch); the next 6 frames of an animation are queued on upload and on cache hits,
+      and frames found on the GPU are marked used so they are not the next LRU victims. A
+      miss waits for an in-flight decode; HD is always what gets drawn (no 1× fallback).
+      Cursor frames: 8-entry LRU (`hd_cursor_image()`).
+- [x] Result: 76 → 10 misses (427 → 67 ms) in `smoke_newgame`, no room-sprite misses, no waits.
+      Remaining: walk frames after a direction change. The game picks the walk frame from the
+      distance walked (e.g. `walkE` f019 f020 f022 f023 f027 f016 f017 …), so there is no
+      sequence to predict; decoding all 8 directions ahead (~550 MB) is not worth ~8 ms each.
+- [x] Test robustness found on the way: `wait interactive` now needs the room to stay
+      interactive for 1 s (it was satisfied in the gap between two monologue lines right after
+      a skip click); `overlays` lets the intro monologue finish instead of clicking through it
+      (a click that lands after the monologue made the chicken comment on the chair, which
+      then showed up in the dialog-log screenshot).
+
+#### F2. Sanitizer builds (`Makefile`)
+- [x] `make SANITIZE=address,undefined BUILD_DIR=work/build_asan TARGET=work/mha2_asan`
+      instruments the runtime and the unit tests (not the generated code). With sdl2-compat,
+      ASan's `dlopen` interceptor hides sdl2-compat's RUNPATH: put its SDL3 directory on
+      `LD_LIBRARY_PATH`. `ASAN_OPTIONS=handle_segv=0:allow_user_segv_handler=1:use_sigaltstack=0`
+      leaves SIGSEGV and the per-thread signal stack to the crash handler (otherwise ASan
+      munmaps the crash handler's heap-allocated stack at thread exit and aborts);
+      `LSAN_OPTIONS=suppressions=tools/lsan.supp` ignores the signal stacks of guest threads
+      still running at `ExitProcess`.
+- [x] Results: unit tests clean; all 8 replay scripts with the ASan+UBSan runtime: no memory
+      error, no undefined behaviour, no leak. The slower ASan build exposed two more fixed-time
+      steps in `quicksave.rec` (quick load right after entering `l/005`, hotspot check 3 s after
+      loading); both now `wait interactive`.
+
+#### F3. CI (`.github/workflows/test.yml`)
+- [x] `make test` on every push / pull request (Ubuntu 24.04, DejaVu font for
+      `test_text_wrap`). The runtime itself cannot be built there (`recomp/gen/` comes from the
+      user's `mha2.exe`); the replay suite stays local. Checked in an `ubuntu:24.04` container:
+      all tests pass.

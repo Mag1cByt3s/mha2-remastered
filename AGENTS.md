@@ -85,7 +85,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 - `runtime/runtime.h`: Shared `EngineConfig g_cfg`, guest/runtime state declarations, cross-module hooks.
 - `runtime/win32_kernel.c`: Win32 threads, events/semaphores/mutexes, handles (locked `ThreadObj`/`SyncObj` refcounting), GL-thread-guarded `ExitProcess`/`TerminateProcess`, case-insensitive VFS/save paths, file I/O, timers.
 - `runtime/win32_ddraw.c`: DirectDraw 7 surfaces, hardware-accelerated/emulated blits, RLE sprite hooks (`hook_rle_both`, `hook_rle_common`), `surface_blt()`, palette/color-key conversion, decoupled cursor tracking (1-frame, 2-frame horizontal `mc*`, 2-frame vertical `cuHelp`).
-- `runtime/hd_assets.c`, `runtime/hd_assets.h`: `HDS5` 24×24 signature matching (`is_small_prop`, low-opacity fallback), 4K WebP background & sprite index caches (`.hd_index.cache`, `.hd_sprite_index.cache`), strip cell auto-discovery (`hd_sprites_find_strip_cell()`), room-sprite pre-decoder thread, background decoder threads (`hd_assets_prefetch_bg()` from the room surface `Unlock`, `hd_assets_take_bg()` on the GL thread), sprite room allowlisting (`sprite_allowed_in_active_room()`).
+- `runtime/hd_assets.c`, `runtime/hd_assets.h`: `HDS5` 24×24 signature matching (`is_small_prop`, low-opacity fallback), 4K WebP background & sprite index caches (`.hd_index.cache`, `.hd_sprite_index.cache`), strip cell auto-discovery (`hd_sprites_find_strip_cell()`), sprite decoder pool (3 workers; priorities demand > animation look-ahead `hd_sprites_prefetch()` > room set `hd_sprites_prefetch_room()` > UI set `hd_sprites_prefetch_ui()`; a miss waits for the in-flight decode, never a 1× fallback), background decoder threads (`hd_assets_prefetch_bg()` from the room surface `Unlock`, `hd_assets_take_bg()` on the GL thread), sprite room allowlisting (`sprite_allowed_in_active_room()`).
 - `runtime/gl_renderer.c`, `runtime/gl_renderer.h`: OpenGL 3.3 Core renderer, 4K HD canvas FBO, procedural 3D brushed-gold Main Menu `"REMASTERED"` badge overlay, shaders (Bicubic CAS, Lanczos, Edge Smooth, FSR1, CRT, Bloom, Color Grading), widescreen `16:10`/`16:9` HUD/dialog split composition (`uDialogBar`, `g_top_bar_has_buttons`, `gl_renderer_clamp_gamepad_cursor()`), settings persistence (`gl_config_load/save()`), vector typography (`SDL2_ttf`), GPU post-FX & compare split-screen (`F2`), decoupled cursor, hotspot overlay, `gl_renderer_is_gl_thread()`.
 - `runtime/game_patches.c`: Original 2005 game bugfixes (`game_patches_install()` via `install_patch()`: spinlock CPU burn, savegame EOF hang, loading sleep throttle, null derefs, handle leaks), hot-path native replacements, read-only Main Menu detector (`game_is_main_menu_active()`), and exact read-only scene-graph hotspot collector (`game_collect_room_hotspots()`).
 - `runtime/win32_user_gdi.c`: SDL2 window/event loop, focus-loss QoL reset (`clear_held_qol_keys()`), input state, atomic audio hotkey updates (`F7`/`F8`/`F9`), GDI font/TextOutA hooking (Windows-1252 → UTF-8, `find_system_ttf()`), gamepad cursor emulation.
@@ -206,6 +206,14 @@ nix-shell --run "tools/regress.sh --strict-mem" # replay suite, headless & sandb
 nix-shell --run "tools/regress.sh --update-baseline"  # after an intentional visual change
 ```
 Never point replays at the real `game_files/` save folder; `tools/regress.sh` sandboxes automatically.
+Sanitizer build (runtime + unit tests instrumented, generated code not; separate dir/binary):
+```bash
+nix-shell --run "make SANITIZE=address,undefined BUILD_DIR=work/build_asan TARGET=work/mha2_asan"
+# sdl2-compat: ASan hides its RUNPATH -> LD_LIBRARY_PATH=<its SDL3 lib dir>
+# ASAN_OPTIONS=handle_segv=0:allow_user_segv_handler=1:use_sigaltstack=0  LSAN_OPTIONS=suppressions=$PWD/tools/lsan.supp
+MHA2_BIN=$PWD/work/mha2_asan tools/regress.sh   # absolute path: regress.sh runs inside the sandbox
+```
+CI (`.github/workflows/test.yml`) runs `make test` on every push; the replay suite needs game files and stays local.
 
 ### Publishing a Release (reaches players automatically)
 ```bash
