@@ -180,7 +180,32 @@ smoke tests (load save, walk rooms) need runtime-level input injection._
 - [ ] Follow-up: scaling the game's own in-scene subtitles needs enlarged font metrics behind
       `Font::MeasureText` (0x00486ad0) so layout, wrapping and dirty-rect erase all grow
       together; the vector text is deliberately confined to the measured box today.
-- [ ] Follow-up: "hold each line until clicked" requires reverse engineering the dialog timer.
+- [x] **Dialog Lines: wait for click** (F1 → 3. ASSETS & TEXT, `dialog_hold`, default off).
+      Reverse engineered: spoken lines are widgets of two classes (vtables `0x00505c9c`
+      skippable, `0x00505e4c` not). The GUI update (`0x0042df20`) calls slot 0xbc `OnTimer`
+      (`0x004e8040`) once the game time reaches the widget's wake time; in state 5 (`+0x80`)
+      a line ends at its deadline (`+0xbc` = start `+0xb8` + duration `+0xdc`, derived from the
+      text: the game has no voice samples) or earlier when slot 0x138 sees a mouse button
+      (`0x00527994`, set by the main loop `0x004499b0`) or a queued key after 300 ms. The
+      wrapper in `runtime/game_patches.c` keeps moving an expired deadline of the skippable
+      class ahead, so only the skip path ends it; the unskippable class keeps its timing (it
+      would never end). The speaker keeps its scene animation while a line is held.
+- [x] Verified: `tests/replay/dialog_hold.rec` (`#! ini dialog_hold=1`, new `expect dialog`):
+      the first two monologue lines stay up 12 s / 9.5 s (original 6.3 s / 3.7 s), clicks
+      advance them, switching the option off in the F1 menu lets the monologue finish on its own
+      (`wait interactive`); the same script with `dialog_hold=0` fails at the first check.
+      Noted on the way: the F1 menu swallows key presses but not their releases, and the game's
+      skip check also reacts to queued keys, so closing the menu can skip a line (pre-existing).
+
+- [x] **Dialog Box Backing** (F1 → 3. ASSETS & TEXT, `dialog_box_shade`: Original / Darker
+      (default) / Dark). The box behind spoken lines is a shade box (vtable `0x00504b3c`, draw
+      `0x004866d0` → `0x004804f0` software darken, level `this+0x7c`; 40 ≈ 16 %). The same class
+      draws room transitions (levels 25/125/225) and a menu box (150), so the level is raised
+      only in its virtual `SetLevel` (`0x00486870`) when called by the speech widget (class
+      `0x00505c9c`, level `+0x124`, default 40 from its constructor `0x00460090`): return addresses
+      `0x0046025b` (constructor), `0x004605bd` / `0x004605da` (script setter). Darker = 120,
+      Dark = 170; applies to the 1× path and the HD canvas alike (the HD canvas replays the
+      darken as a black fill with the measured ratio). Verified on the Al-Dhi conversation in `l/022`.
 
 _Translation layer intentionally deferred._
 
@@ -379,3 +404,19 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
       `test_text_wrap`). The runtime itself cannot be built there (`recomp/gen/` comes from the
       user's `mha2.exe`); the replay suite stays local. Checked in an `ubuntu:24.04` container:
       all tests pass.
+
+#### F4. Horizontal line in the split outdoor rooms (HD pack, `tools/`)
+- [x] Reported: a faint bright line across `l/022` (arrival in Egypt). Located with the replay
+      harness on a sandboxed copy of the player's save (16:9, 2560×1440): game y = 324, where
+      `objWolken` + `mskBg` (y 224..323, logged from `gl_canvas_blit_hd_sprite` under gdb) meet
+      `objBgU` (y 324..524). Gone with HD assets off, so not the renderer.
+- [x] Cause: the 1-bit-alpha sprite path of `tools/upscale_transformer.py --apply-sprites` /
+      `tools/upscale_alpha_sprites.py --non-tbl2` padded the alpha with zeros and blurred after
+      cropping: the last 6 HD rows of every border that is opaque in the original faded to
+      ~245..202 (the 1x `mskBg` bottom row is 255), and the sky showed through. 433 of 802
+      transparent 1-bit-alpha sprites in 55 rooms (frame pieces `objVL`/`objVR`/`objOL`, props, items).
+- [x] Fix: edge-replicated alpha padding, blur before the crop (both tools); `tools/fix_sprite_edges.py`
+      repairs existing packs without a GPU (outer 8 HD px raised to the inner value where the 1x
+      border is opaque; idempotent; backup). Seam contrast at the line: 14.9 -> 6.9 (rows around: 4-5);
+      what remains is the texture change between two separately upscaled layers and a top row of
+      the opaque `objBgU` ~2 levels darker (opaque sprites are upscaled unpadded; not visible).

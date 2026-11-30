@@ -53,6 +53,13 @@ enum GlVignetteLevel {
     VIGNETTE_COUNT
 };
 
+enum GlDialogBoxShade {
+    DIALOG_BOX_ORIGINAL = 0,
+    DIALOG_BOX_DARKER   = 1,
+    DIALOG_BOX_DARK     = 2,
+    DIALOG_BOX_COUNT
+};
+
 enum GlAaMode {
     AA_OFF   = 0,
     AA_FXAA  = 1,
@@ -161,6 +168,8 @@ typedef struct ModernConfig {
     int video_enhance;      /* F1: GPU deblocking + sharpening on FMV cutscenes */
     int display_index;      /* F1: target monitor index for multi-monitor fullscreen (0=Display 1) */
     int overlay_text_scale; /* F1: % size of remaster overlay text (dialog log, hotspot labels, toasts) */
+    int dialog_hold;        /* F1: 1 = spoken lines stay until clicked (game_patches.c, 0x004e8040); atomic */
+    int dialog_box_shade;   /* F1: enum GlDialogBoxShade, speech-box darkness (game_patches.c, 0x00486870); atomic */
     int auto_update;        /* ini only: 0 = play.sh / tools/update.sh skip the release check (runtime just persists it) */
     char hd_assets_dir[512];/* default "hd_assets" */
 } ModernConfig;
@@ -272,6 +281,8 @@ uint32_t gl_renderer_window_id(void);
  * full_frame = 0 captures the clean game image, 1 the final frame incl. overlays. */
 void  gl_renderer_request_screenshot_to(const char *path, int full_frame);
 void  gl_renderer_log_dialog(const char *utf8);
+/* Copy the most recent dialog log line (replay `expect dialog`); returns 0 if the log is empty. */
+int   gl_dialog_log_last(char *out, size_t n);
 void  gl_renderer_toggle_dialog_log(void);
 int   gl_renderer_is_dialog_log_open(void);
 /* Page reader (runtime/gl_page_reader.c): text box for the current book/letter close-up */

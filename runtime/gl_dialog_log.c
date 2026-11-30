@@ -41,6 +41,15 @@ void gl_renderer_log_dialog(const char *utf8) {
     g_dialog_log_dirty = 1;
 }
 
+int gl_dialog_log_last(char *out, size_t n) {
+    if (!out || n == 0) return 0;
+    out[0] = '\0';
+    int count = g_dialog_log_count;
+    if (count <= 0) return 0;
+    snprintf(out, n, "%s", g_dialog_log[count - 1]);
+    return 1;
+}
+
 void gl_renderer_toggle_dialog_log(void) {
     g_dialog_log_open = !g_dialog_log_open;
     g_dialog_log_dirty = 1;

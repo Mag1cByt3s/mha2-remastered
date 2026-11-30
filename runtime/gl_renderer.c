@@ -51,6 +51,8 @@ ModernConfig g_cfg = {
     .video_enhance      = 1,
     .display_index      = 0,
     .overlay_text_scale = 100,
+    .dialog_hold        = 0,
+    .dialog_box_shade   = DIALOG_BOX_DARKER,
     .auto_update        = 1,
     .hd_assets_dir      = "hd_assets",
 };
@@ -143,6 +145,8 @@ void gl_config_load(const char *path) {
         else if (strcmp(p, "scene_transitions") == 0) g_cfg.scene_transitions = atoi(val) ? 1 : 0;
         else if (strcmp(p, "video_enhance") == 0) g_cfg.video_enhance = atoi(val) ? 1 : 0;
         else if (strcmp(p, "overlay_text_scale") == 0) g_cfg.overlay_text_scale = clamp_i(atoi(val), 100, 200);
+        else if (strcmp(p, "dialog_hold") == 0) g_cfg.dialog_hold = atoi(val) ? 1 : 0;
+        else if (strcmp(p, "dialog_box_shade") == 0) g_cfg.dialog_box_shade = clamp_i(atoi(val), 0, DIALOG_BOX_COUNT - 1);
         else if (strcmp(p, "auto_update") == 0) g_cfg.auto_update = atoi(val) ? 1 : 0;
         else if (strcmp(p, "display_index") == 0) g_cfg.display_index = clamp_i(atoi(val), 0, 15);
     }
@@ -189,6 +193,8 @@ void gl_config_save(const char *path) {
     fprintf(f, "scene_transitions=%d\n", g_cfg.scene_transitions);
     fprintf(f, "video_enhance=%d\n", g_cfg.video_enhance);
     fprintf(f, "overlay_text_scale=%d\n", g_cfg.overlay_text_scale);
+    fprintf(f, "dialog_hold=%d\n", g_cfg.dialog_hold);
+    fprintf(f, "dialog_box_shade=%d\n", g_cfg.dialog_box_shade);
     fprintf(f, "auto_update=%d\n", g_cfg.auto_update);
     fprintf(f, "display_index=%d\n", g_cfg.display_index);
     bindings_ini_write(f);

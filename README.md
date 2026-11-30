@@ -85,7 +85,7 @@ Ein vollständiger **eigenständiger x86-32-zu-Linux-x86_64 Static Recompiler** 
   - **4:3-Menüs**: seitenverhältnistreue Darstellung mit optionalen weichgezeichneten Ambient-Sidebars.
 
 - **Interaktives 4-Tab-Einstellungsmenü im Spiel (`F1`), Dialog-Log (`Strg+L`) & Clean-Room-Hauptmenü-Titel**:
-  - Per Maus, Tastatur und Controller bedienbares Menü mit vier Tabs (`1. DISPLAY`, `2. POST-FX`, `3. ASSETS & TEXT`, `4. CONTROLS`): Anzeigemodus & Zielmonitor, Auflösungs-Presets (`800×600`–`2560×1600`), Seitenverhältnis, Upscaling-Shader & CAS-Schärfe, VSync/FPS-Limit, Spieltempo (`1,0×` / `1,5×` / `2,0×`), Post-FX, HD-Assets, Schriftstil & Texthinterlegung, Overlay-Textgröße, Lautstärke/Hall/EQ und Tastenbelegung — automatisch gespeichert in `mha2_settings.ini`. Der Menütitel zeigt die installierte Version.
+  - Per Maus, Tastatur und Controller bedienbares Menü mit vier Tabs (`1. DISPLAY`, `2. POST-FX`, `3. ASSETS & TEXT`, `4. CONTROLS`): Anzeigemodus & Zielmonitor, Auflösungs-Presets (`800×600`–`2560×1600`), Seitenverhältnis, Upscaling-Shader & CAS-Schärfe, VSync/FPS-Limit, Spieltempo (`1,0×` / `1,5×` / `2,0×`), Post-FX, HD-Assets, Schriftstil & Texthinterlegung, Dialogbox-Abdunklung, Overlay-Textgröße, Dialogzeilen bis zum Klick, Lautstärke/Hall/EQ und Tastenbelegung — automatisch gespeichert in `mha2_settings.ini`. Der Menütitel zeigt die installierte Version.
   - Enthält außerdem einen Verlauf der letzten Dialog- & Hinweiszeilen (`Strg+L`, bis zu 32 Zeilen), das kompakte `F3`-Performance-HUD sowie den prozedural in OpenGL/SDL2 gerenderten **3D-Goldschriftzug „REMASTERED“** im Hauptmenü (Clean-Room, aktiv im 4K-HD- sowie im Klassikmodus).
 
 - **Multi-Pass OpenGL 3.3 FBO Post-Processing & weiche Szenen-Überblendungen**:
@@ -110,6 +110,8 @@ Ein vollständiger **eigenständiger x86-32-zu-Linux-x86_64 Static Recompiler** 
 - **Komfortfunktionen**:
   - **Hotspot-Hervorhebung** (`Leertaste`/`H` halten): markiert alle anklickbaren Objekte direkt aus dem Szenengraphen des Spiels, auch in Räumen und Minispielen mit eigener Logik.
   - **Lesehilfe für Bücher & Briefe** (`Leertaste`/`H` auf einer Buchseite, Controller: X) ([runtime/gl_page_reader.c](runtime/gl_page_reader.c)): zeigt den Text von Tagebüchern, Pergamenten, Grabinschrift und Aushängen als klare, skalierbare Schrift über der abgedunkelten Seite, Doppelseiten zweispaltig. `Tab` wechselt zur **Lupe**: die 4K-Seite vergrößert, schwenkbar mit Maus/Pfeiltasten, Zoom mit Mausrad/`+`/`-`. Schließen mit derselben Taste, `Esc` oder Klick. Die Texte werden beim Bau des HD-Pakets lokal aus den eigenen Spieldateien gelesen (`hd_assets/…/*.txt`, nie im Repository); Seiten, bei denen die Texterkennung nicht sicher ist, öffnen direkt die Lupe.
+  - **Dunklere Dialogboxen** (`F1` → `3. ASSETS & TEXT` → `Dialog Box Backing`: `Original (Light)` / `Darker` (Standard) / `Dark`): Das Original dunkelt den Kasten hinter gesprochenen Zeilen nur um ~16 % ab; über hellen Räumen wie der Wüste war weiße Schrift schwer lesbar. Überblendungen und Menüs bleiben unverändert.
+  - **Dialogzeilen bis zum Klick** (`F1` → `3. ASSETS & TEXT` → `Dialog Lines`, Standard aus): Im Original verschwindet jede gesprochene Zeile nach einer festen, aus dem Text berechneten Zeit; mit `WAIT FOR CLICK` bleibt sie stehen, bis Sie klicken (Maus, Taste oder Controller-A). Zeilen, die das Spiel nicht überspringen lässt, laufen unverändert weiter.
   - **Schnelllauf** (`Umschalt` halten = `2×`, dauerhaft `1,5×`/`2,0×` im `F1`-Menü), **4K-Screenshots** (`Strg+P` / `Druck`), rollierende **Sicherungskopie der Spielstände** (`game_files/mha2.sav/autosave_backup/`, höchstens alle 3 Minuten bei Raumwechseln) und optionaler Desktop-Starter ([tools/install_desktop.sh](tools/install_desktop.sh)).
 
 - **Schnellspeichern & -laden (`Strg+S` / `Strg+O`, Controller: Steuerkreuz ↑/↓)**:
@@ -264,6 +266,8 @@ python3 tools/extract_assets.py --list
 python3 tools/extract_assets.py --images -o extracted_assets
 ```
 
+**HD-Paket vor v5.7.0 gebaut?** Einmal `python3 tools/fix_sprite_edges.py` ausführen (braucht nur Pillow + NumPy, keine GPU, unter einer Minute; auf NixOS: `nix-shell -p 'python3.withPackages(p: [p.pillow p.numpy])' --run "python3 tools/fix_sprite_edges.py"`). Es repariert Sprites, deren Kanten der alte Upscaler halbtransparent gemacht hat (feine helle Linie quer durch die Wüstenräume); die Originale landen in `work/sprite_edges_backup/`.
+
 Nach Änderungen an `hd_assets/` die Indexdateien `hd_assets/.hd_index.cache` und `hd_assets/.hd_sprite_index.cache` löschen; das Spiel baut sie beim nächsten Start neu auf.
 
 **So entstehen die Texte der Lesehilfe** ([tools/extract_page_text.py](tools/extract_page_text.py)): Jede Buchseite, jeder Brief und jeder Aushang wird von drei unabhängigen Texterkennungs-Modellen gelesen (PaddleOCR-VL, Qwen3-VL-4B, GLM-OCR; Download beim ersten Start). Die drei Lesungen werden Wort für Wort verglichen: Ein Wort gilt nur, wenn mindestens zwei der drei es gleich lesen und keine andere Lesart gleichauf liegt. Eine Seite bekommt nur dann Text (`hd_assets/…/*.txt`), wenn das für **jedes** Wort gilt – sonst bleibt die Datei leer und `Leertaste` öffnet direkt die Lupe (die 4K-Seite vergrößert). Geraten wird nichts. Im Vergleich mit von Hand abgeschriebenen Seiten bekamen 9 von 13 Nahaufnahmen Text, alle buchstabengetreu; die übrigen (ein vom Finger verdecktes Wort, Handschrift, die Grabinschrift, das pseudo-arabische Anschlagbrett) zeigen die Lupe. Einzelne Modelle allein machen auf jeder zweiten Seite Fehler, oft als echte deutsche Wörter („böse“ statt „biblische“), die keine Rechtschreibprüfung findet – daher die Abstimmung. Texte lassen sich von Hand ergänzen oder korrigieren (ein Absatz pro Zeile, `---` zwischen den Seiten); Dateien mit Text überschreibt das Werkzeug nie (außer mit `--force`).
@@ -416,7 +420,7 @@ A full **standalone x86-32 to native Linux x86_64 static recompiler** and **mode
   - **4:3 Menus**: aspect-correct with optional blurred ambient sidebars.
 
 - **Interactive 4-Tab In-Game Settings Menu (`F1`), Dialog History Log (`Ctrl+L`) & Clean-Room Main Menu Title**:
-  - Mouse, keyboard and controller menu with four tabs (`1. DISPLAY`, `2. POST-FX`, `3. ASSETS & TEXT`, `4. CONTROLS`): display mode & target monitor, resolution presets (`800×600`–`2560×1600`), aspect mode, upscaling shader & CAS sharpening, VSync/FPS cap, game speed (`1.0×` / `1.5×` / `2.0×`), post-FX, HD assets, font style & text backing, overlay text size, volume/reverb/EQ and key bindings — automatically saved to `mha2_settings.ini`. The menu title shows the installed version.
+  - Mouse, keyboard and controller menu with four tabs (`1. DISPLAY`, `2. POST-FX`, `3. ASSETS & TEXT`, `4. CONTROLS`): display mode & target monitor, resolution presets (`800×600`–`2560×1600`), aspect mode, upscaling shader & CAS sharpening, VSync/FPS cap, game speed (`1.0×` / `1.5×` / `2.0×`), post-FX, HD assets, font style & text backing, dialog box backing, overlay text size, dialog lines until click, volume/reverb/EQ and key bindings — automatically saved to `mha2_settings.ini`. The menu title shows the installed version.
   - Also includes a `Ctrl+L` history of the latest dialog & clue lines (up to 32), an `F3` live performance HUD, and a clean-room procedurally rendered **3D brushed-gold `"REMASTERED"`** Main Menu badge (active in both 4K HD and classic modes).
 
 - **Multi-Pass OpenGL 3.3 FBO Post-Processing & Smooth Scene Crossfades**:
@@ -441,6 +445,8 @@ A full **standalone x86-32 to native Linux x86_64 static recompiler** and **mode
 - **Quality of Life**:
   - **Hotspot highlighter** (hold `Space`/`H`): marks every clickable object straight from the game's scene graph, including rooms and minigames with custom logic.
   - **Book & letter reader** (`Space`/`H` on a book page, controller: X) ([runtime/gl_page_reader.c](runtime/gl_page_reader.c)): shows the text of diaries, parchments, the tombstone inscription and the notice board as crisp, scalable type over the dimmed page, spreads in two columns. `Tab` switches to the **magnifier**: the 4K page enlarged, pan with mouse/arrow keys, zoom with wheel/`+`/`-`. Close with the same key, `Esc` or a click. The texts are read locally from your own game files when building the HD pack (`hd_assets/…/*.txt`, never in the repository); pages where text recognition is not certain open the magnifier directly.
+  - **Darker dialog boxes** (`F1` → `3. ASSETS & TEXT` → `Dialog Box Backing`: `Original (Light)` / `Darker` (default) / `Dark`): the original darkens the box behind spoken lines by only ~16 %, so white text was hard to read over bright rooms such as the desert. Transitions and menus are unchanged.
+  - **Dialog lines until click** (`F1` → `3. ASSETS & TEXT` → `Dialog Lines`, off by default): the original removes every spoken line after a fixed time computed from its text; with `WAIT FOR CLICK` it stays until you click (mouse, key or controller A). Lines the game does not let you skip keep their original timing.
   - **Fast walk** (hold `Shift` = `2×`, permanent `1.5×`/`2.0×` in the `F1` menu), **4K screenshots** (`Ctrl+P` / `PrintScreen`), a rolling **savegame backup** (`game_files/mha2.sav/autosave_backup/`, at most every 3 minutes on room changes) and an optional desktop launcher ([tools/install_desktop.sh](tools/install_desktop.sh)).
 
 - **Quick Save & Quick Load (`Ctrl+S` / `Ctrl+O`, controller: D-pad Up/Down)**:
@@ -594,6 +600,8 @@ python3 tools/upscale_videos.py --scale 4
 python3 tools/extract_assets.py --list
 python3 tools/extract_assets.py --images -o extracted_assets
 ```
+
+**Built your HD pack before v5.7.0?** Run `python3 tools/fix_sprite_edges.py` once (needs only Pillow + NumPy, no GPU, under a minute; on NixOS: `nix-shell -p 'python3.withPackages(p: [p.pillow p.numpy])' --run "python3 tools/fix_sprite_edges.py"`). It repairs sprites whose edges the old upscaler made semi-transparent (a thin bright line across the desert rooms); the originals go to `work/sprite_edges_backup/`.
 
 After changing `hd_assets/`, delete `hd_assets/.hd_index.cache` and `hd_assets/.hd_sprite_index.cache`; the game rebuilds them on the next start.
 

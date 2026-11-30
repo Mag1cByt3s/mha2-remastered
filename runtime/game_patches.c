@@ -117,9 +117,70 @@ static void patch_004a71cc_ftol(CpuCtx *c) {
     c->esp += 4u;
 }
 
+/* ---- Dialog pacing: hold each spoken line until clicked (g_cfg.dialog_hold) ----
+ * 0x004e8040: uint32_t __thiscall SpeechText::OnTimer(this, a0, a1, a2, now), vtable slot 0xbc
+ * of the spoken-line widget. The GUI update (0x0042df20) calls it once the game time reaches the
+ * widget's wake time (this+0x2c) and stores the returned next wake time.
+ *   this+0x80 state (5 = line shown)   this+0xbc line deadline (game ms)
+ *   this+0xb8 line start time          this+0xdc line duration (derived from the text; no voice)
+ * In state 5 the line ends once now >= deadline, or earlier when vtable slot 0x138 (shown
+ * > 300 ms and a mouse button press in 0x00527994 or a queued key) pulls the deadline to now.
+ * Holding = keep moving an expired deadline ahead, so only the skip path ends the line. Only
+ * the skippable class (vtable 0x00505c9c) is held: the other class (0x00505e4c) has no skip
+ * check (slot 0x138 returns false) and would never end. */
+#define SPEECH_VT_SKIPPABLE 0x00505c9cu
+static RecompFn g_orig_speech_timer;
+
+static void patch_004e8040_speech_timer(CpuCtx *c) {
+    uint32_t self = c->ecx;
+    if (__atomic_load_n(&g_cfg.dialog_hold, __ATOMIC_RELAXED) &&
+        self >= 0x00400000u && self < GUEST_MEM_SIZE - 0x100u &&
+        mem_r32(self) == SPEECH_VT_SKIPPABLE && mem_r32(self + 0x80u) == 5u) {
+        uint32_t now = arg_u32(c, 3);
+        uint32_t deadline = mem_r32(self + 0xbcu);
+        if (deadline && deadline <= now) mem_w32(self + 0xbcu, now + 100u);
+    }
+    g_orig_speech_timer(c);
+}
+
+/* ---- Darker speech-box backing (g_cfg.dialog_box_shade) ----
+ * Spoken lines sit on a shaded box (class vtable 0x00504b3c, draw 0x004866d0): the box darkens
+ * the scene behind it in software by its level (this+0x7c, 0..255; 40 = ~16 %), too faint to read
+ * white text over bright rooms such as the desert. The same box class serves room transitions
+ * and menus, so only the levels the speech widget (class 0x00505c9c, level field +0x124, default
+ * 40 set in its constructor 0x00460090) hands to the box's virtual SetLevel 0x00486870 are
+ * raised. Those come from three call sites, identified by their return addresses. */
+static RecompFn g_orig_box_set_level;
+
+static int speech_box_level(void) {
+    static const int k_levels[DIALOG_BOX_COUNT] = { 0, 120, 170 }; /* Original, Darker, Dark */
+    int mode = __atomic_load_n(&g_cfg.dialog_box_shade, __ATOMIC_RELAXED);
+    return (mode > 0 && mode < DIALOG_BOX_COUNT) ? k_levels[mode] : 0;
+}
+
+/* 0x00486870: int __thiscall ShadeBox::SetLevel(int level) (stdcall, 1 arg) */
+static void patch_00486870_box_set_level(CpuCtx *c) {
+    uint32_t ret = mem_r32(c->esp);
+    if (ret == 0x0046025bu || ret == 0x004605bdu || ret == 0x004605dau) {
+        int32_t level = (int32_t)arg_u32(c, 0);
+        int target = speech_box_level();
+        if (level > 0 && level < target) mem_w32(c->esp + 4u, (uint32_t)target);
+    }
+    g_orig_box_set_level(c);
+}
+
 static void install_patch(uint32_t va, RecompFn fn) {
     if (va >= GUEST_TEXT_START && va < GUEST_TEXT_START + GUEST_TEXT_SIZE) {
         g_code_table[va - GUEST_TEXT_START] = fn;
+    }
+}
+
+/* Wrap a lifted function: remember the original entry, then install the wrapper. */
+static void wrap_patch(uint32_t va, RecompFn fn, RecompFn *orig) {
+    if (va >= GUEST_TEXT_START && va < GUEST_TEXT_START + GUEST_TEXT_SIZE &&
+        g_code_table[va - GUEST_TEXT_START]) {
+        *orig = g_code_table[va - GUEST_TEXT_START];
+        install_patch(va, fn);
     }
 }
 
@@ -128,6 +189,8 @@ void game_patches_install(void) {
     install_patch(0x00444230u, patch_00444230_trylock);
     install_patch(0x004a7a5eu, patch_004a7a5e_ceil);
     install_patch(0x004a71ccu, patch_004a71cc_ftol);
+    wrap_patch(0x004e8040u, patch_004e8040_speech_timer, &g_orig_speech_timer);
+    wrap_patch(0x00486870u, patch_00486870_box_set_level, &g_orig_box_set_level);
 }
 
 /* ============================================================================

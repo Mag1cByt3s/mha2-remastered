@@ -1,0 +1,37 @@
+# Dialog pacing (see docs/REPLAY.md): F1 -> 3. ASSETS & TEXT -> "Dialog Lines" = WAIT FOR CLICK
+# (ini dialog_hold=1, runtime/game_patches.c 0x004e8040). Run via tools/regress.sh (sandboxed).
+#
+# Opening monologue in l/001: every line stays until clicked; switching the option off in the
+# F1 menu lets the held line end and the monologue continue on its own timer.
+#! ini dialog_hold=1
+wait video 60
+1000 tap Escape
+wait menu 60
+1500 click 60 553
+wait room x/006 30
+1500 click 114 566
++2000 tap Escape
+wait room l/001 30
+# line 1 ends after ~6.3 s on its own; held, it is still up after 12 s
+12000 expect dialog müde gemacht
++0 shot 01_line1_held
++0 click 400 300
++1500 expect dialog Donnern
+# line 2 (~3.7 s on its own) is held as well
++8000 expect dialog Donnern
++0 click 400 300
++1500 expect dialog endlich einschlafen
+# option off (F1 menu, tab 3, 3rd row from the bottom): without further clicks the rest of
+# the monologue runs on its own timer and the room becomes interactive (held, it never would).
+# Key releases leaking past the menu may skip one line, so no fixed per-line timing here.
++0 tap F1
++500 tap Tab
++300 tap Tab
++300 tap Up
++300 tap Up
++300 tap Up
++300 tap Return
++300 tap Escape
+wait interactive 90
++0 expect hotspots 15
++0 quit

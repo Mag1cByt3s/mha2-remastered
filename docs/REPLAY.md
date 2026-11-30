@@ -56,13 +56,15 @@ current segment, `+<t>` is relative to the previous event.
 | `<t> expect room <prefix>` | Fail unless the active room matches |
 | `<t> expect menu` | Fail unless the main menu is shown |
 | `<t> expect hotspots <min>` | Fail unless at least `<min>` hotspots are collectable |
+| `<t> expect dialog <text>` | Fail unless the newest dialog log line (`Ctrl+L` log) contains `<text>` |
 | `<t> quit` | Print `[replay] PASS`, close the game (forced exit after 20 s) |
 
 A failed `wait`/`expect` prints `[replay] FAIL (script line N): …` and exits
 with code 3. When a script ends without `quit`, real input is re-enabled.
 
 `#! threshold <shot> <rmse>` lines override the screenshot comparison threshold of
-`tools/regress.sh` for one shot (e.g. pulsing hotspot markers).
+`tools/regress.sh` for one shot (e.g. pulsing hotspot markers). `#! ini <key>=<value>`
+lines pre-seed the sandbox's `mha2_settings.ini` (e.g. `#! ini dialog_hold=1`).
 
 Notes:
 

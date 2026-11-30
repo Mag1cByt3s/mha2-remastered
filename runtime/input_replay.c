@@ -24,7 +24,7 @@
 
 typedef enum {
     RE_KEY, RE_TEXT, RE_MOVE, RE_BUTTON, RE_SHOT, RE_HASH,
-    RE_EXPECT_ROOM, RE_EXPECT_MENU, RE_QUIT, RE_WAIT_ROOM, RE_WAIT_MENU, RE_WAIT_VIDEO, RE_LOG, RE_HOTSPOTS, RE_CLICKSPOT, RE_SHOTFULL, RE_EXPECT_HOTSPOTS, RE_WAIT_LEAVE, RE_SAVECHECK, RE_TOAST, RE_QUICKSAVE, RE_QUICKLOAD, RE_PAD, RE_WAIT_INTERACTIVE,
+    RE_EXPECT_ROOM, RE_EXPECT_MENU, RE_QUIT, RE_WAIT_ROOM, RE_WAIT_MENU, RE_WAIT_VIDEO, RE_LOG, RE_HOTSPOTS, RE_CLICKSPOT, RE_SHOTFULL, RE_EXPECT_HOTSPOTS, RE_WAIT_LEAVE, RE_SAVECHECK, RE_TOAST, RE_QUICKSAVE, RE_QUICKLOAD, RE_PAD, RE_WAIT_INTERACTIVE, RE_EXPECT_DIALOG,
 } ReplayKind;
 
 typedef struct {
@@ -301,6 +301,8 @@ static int parse_script_stream(FILE *f, const char *path) {
                 push_ev(RE_EXPECT_MENU, ms, ln);
             } else if (!strncmp(args, "hotspots ", 9)) {
                 if ((e = push_ev(RE_EXPECT_HOTSPOTS, ms, ln))) e->a = atoi(args + 9);
+            } else if (!strncmp(args, "dialog ", 7) && args[7]) {
+                if ((e = push_ev(RE_EXPECT_DIALOG, ms, ln))) snprintf(e->s, sizeof(e->s), "%s", args + 7);
             } else {
                 ok = 0;
             }
@@ -544,6 +546,13 @@ static void exec_event(const ReplayEvent *e, uint32_t t) {
         int n = game_collect_room_hotspots(hs, 64);
         if (n < e->a) { replay_fail(e, "expected >= %d hotspots in room '%s', found %d", e->a, cur_room(), n); return; }
         fprintf(stderr, "[replay] expect hotspots >= %d ok (%d in %s)\n", e->a, n, cur_room());
+        break;
+    }
+    case RE_EXPECT_DIALOG: {
+        char last[256];
+        gl_dialog_log_last(last, sizeof(last));
+        if (!strstr(last, e->s)) { replay_fail(e, "expected dialog line containing '%s', last line '%s'", e->s, last); return; }
+        fprintf(stderr, "[replay] expect dialog '%s' ok\n", e->s);
         break;
     }
     case RE_EXPECT_MENU:

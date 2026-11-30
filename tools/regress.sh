@@ -4,7 +4,8 @@
 # Every script runs in a fresh sandbox: --game-dir points at symlinks to the
 # read-only game data plus an EMPTY mha2.sav/, and the working directory is the
 # sandbox (default settings, crash log stays inside). Real savegames and
-# mha2_settings.ini are never touched.
+# mha2_settings.ini are never touched. "#! ini <key>=<value>" lines in a script
+# pre-seed the sandbox's mha2_settings.ini (settings as a player would have saved them).
 #
 # Checks per script: exit code 0, "[replay] PASS", no crash/fatal markers, and
 # (if a local baseline exists) screenshot RMSE <= threshold. Baselines contain
@@ -89,6 +90,7 @@ for script in "${SCRIPTS[@]}"; do
     name="$(basename "$script" .rec)${variant:+_strict}"
     dir="$RUN/$name"
     make_sandbox "$dir"
+    sed -n 's/^#! ini \([A-Za-z0-9_]*=[^ ]*\).*/\1/p' "$script" > "$dir/mha2_settings.ini"
     TOTAL=$((TOTAL + 1))
     echo "== $name"
     start=$(date +%s)

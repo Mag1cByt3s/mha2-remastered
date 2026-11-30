@@ -42,6 +42,7 @@ enum MenuRowId {
     MROW_HD_TEXT,
     MROW_FONT_STYLE,
     MROW_TEXT_BACKDROP,
+    MROW_DIALOG_BOX,
     MROW_DECOUPLED_CURSOR,
     MROW_VIDEO_ENHANCE,
     MROW_HOTSPOT_HINTS,
@@ -49,12 +50,15 @@ enum MenuRowId {
     MROW_AUDIO_EQ,
     MROW_VOLUME,
     MROW_OVERLAY_TEXT,
+    MROW_DIALOG_HOLD,
     MROW_BIND_FIRST,                               /* 4. CONTROLS: one row per BindAction */
     MROW_BIND_LAST = MROW_BIND_FIRST + ACT_COUNT - 1,
     MROW_BIND_RESET,
     MROW_CLOSE,
     MROW_COUNT
 };
+
+static const char *const k_dialog_box_names[DIALOG_BOX_COUNT] = { "Original (Light)", "Darker", "Dark" };
 
 static const int g_tab0_rows[] = {
     MROW_DISPLAY_MODE,
@@ -94,12 +98,14 @@ static const int g_tab2_rows[] = {
     MROW_HD_TEXT,
     MROW_FONT_STYLE,
     MROW_TEXT_BACKDROP,
+    MROW_DIALOG_BOX,
     MROW_DECOUPLED_CURSOR,
     MROW_VIDEO_ENHANCE,
     MROW_HOTSPOT_HINTS,
     MROW_AUDIO_REVERB,
     MROW_AUDIO_EQ,
     MROW_VOLUME,
+    MROW_DIALOG_HOLD,
     MROW_OVERLAY_TEXT,
     MROW_CLOSE
 };
@@ -345,6 +351,10 @@ static void menu_row_label_and_value(int row, char *label, size_t lsz, char *val
             snprintf(label, lsz, "Text Readability Backing");
             snprintf(val, vsz, "%s", g_cfg.text_backdrop ? "Soft Backing" : "Classic Outline");
             break;
+        case MROW_DIALOG_BOX:
+            snprintf(label, lsz, "Dialog Box Backing");
+            snprintf(val, vsz, "%s", k_dialog_box_names[g_cfg.dialog_box_shade]);
+            break;
         case MROW_VIGNETTE:
             snprintf(label, lsz, "Cinematic Vignette");
             snprintf(val, vsz, "%s", gl_vignette_name(g_cfg.vignette_level));
@@ -403,6 +413,10 @@ static void menu_row_label_and_value(int row, char *label, size_t lsz, char *val
         case MROW_OVERLAY_TEXT:
             snprintf(label, lsz, "Overlay Text Size (Log, Labels, Toasts)");
             snprintf(val, vsz, "%d%%", g_cfg.overlay_text_scale);
+            break;
+        case MROW_DIALOG_HOLD:
+            snprintf(label, lsz, "Dialog Lines");
+            snprintf(val, vsz, "%s", g_cfg.dialog_hold ? "WAIT FOR CLICK" : "AUTO (ORIGINAL)");
             break;
         case MROW_BIND_RESET:
             snprintf(label, lsz, "Reset All Controls to Defaults");
@@ -561,6 +575,12 @@ static void menu_apply_delta(int row_id, int dir) {
             flush_canvas_text_cache();
             gl_renderer_show_toast("Text Backing: %s", g_cfg.text_backdrop ? "Soft Backing" : "Classic Outline");
             break;
+        case MROW_DIALOG_BOX:
+            __atomic_store_n(&g_cfg.dialog_box_shade,
+                             (g_cfg.dialog_box_shade + (dir > 0 ? 1 : DIALOG_BOX_COUNT - 1)) % DIALOG_BOX_COUNT,
+                             __ATOMIC_RELAXED);
+            gl_renderer_show_toast("Dialog Box Backing: %s (from the next line)", k_dialog_box_names[g_cfg.dialog_box_shade]);
+            break;
         case MROW_VIGNETTE:
             g_cfg.vignette_level = (g_cfg.vignette_level + dir + VIGNETTE_COUNT) % VIGNETTE_COUNT;
             gl_renderer_show_toast("Cinematic Vignette: %s", gl_vignette_name(g_cfg.vignette_level));
@@ -637,6 +657,10 @@ static void menu_apply_delta(int row_id, int dir) {
             gl_renderer_show_toast("Overlay Text Size: %d%%", g_cfg.overlay_text_scale);
             break;
         }
+        case MROW_DIALOG_HOLD:
+            __atomic_store_n(&g_cfg.dialog_hold, !g_cfg.dialog_hold, __ATOMIC_RELAXED);
+            gl_renderer_show_toast("Dialog Lines: %s", g_cfg.dialog_hold ? "stay until clicked" : "advance automatically");
+            break;
         case MROW_BIND_RESET:
             bindings_reset_defaults();
             gl_renderer_show_toast("Controls reset to defaults");
