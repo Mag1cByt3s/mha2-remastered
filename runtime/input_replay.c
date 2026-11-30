@@ -571,6 +571,18 @@ static void exec_event(const ReplayEvent *e, uint32_t t) {
     }
 }
 
+/* "wait interactive": hotspots must stay collectable for INTERACTIVE_STABLE_MS. Between two
+ * lines of a monologue they are briefly collectable too (seen right after a skip click). */
+#define INTERACTIVE_STABLE_MS 1000u
+static int interactive_stable(uint32_t now, int collectable) {
+    static uint32_t since = 0;
+    if (!collectable) { since = 0; return 0; }
+    if (!since) since = now ? now : 1u;
+    if (now - since < INTERACTIVE_STABLE_MS) return 0;
+    since = 0;
+    return 1;
+}
+
 void input_replay_poll(void) {
     uint32_t now = SDL_GetTicks();
 
@@ -609,7 +621,7 @@ void input_replay_poll(void) {
             if (!g_wait_armed) { g_wait_armed = 1; g_wait_start = now; }
             const char *room = cur_room();
             GameHotspot hsw[64];
-            int met = e->kind == RE_WAIT_INTERACTIVE ? game_collect_room_hotspots(hsw, 64) > 0 :
+            int met = e->kind == RE_WAIT_INTERACTIVE ? interactive_stable(now, game_collect_room_hotspots(hsw, 64) > 0) :
                       e->kind == RE_WAIT_ROOM ? strcmp(room, e->s) == 0 :
                       e->kind == RE_WAIT_LEAVE ? (room[0] && strcmp(room, e->s) != 0) :
                       e->kind == RE_WAIT_MENU ? menu_active() : win32_avi_is_playing();

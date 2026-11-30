@@ -30,11 +30,13 @@ wait interactive 60
 +0 savecheck 9
 +0 clickspot Tür
 wait room l/005 30
-3000 key down Left Ctrl
+wait interactive 60
++500 key down Left Ctrl
 +50 tap O
 +100 key up Left Ctrl
 wait room l/001 30
-3000 expect room l/001
+wait interactive 30
++0 expect room l/001
 +0 shot 01_after_quickload
 +0 expect hotspots 15
 +0 key down Left Ctrl

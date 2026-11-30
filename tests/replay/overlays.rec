@@ -10,13 +10,10 @@ wait room x/006 30
 1500 click 114 566
 +2000 tap Escape
 wait room l/001 30
-3000 click 400 300
-+2500 click 400 300
-+2500 click 400 300
-+2500 click 400 300
-+2500 click 400 300
-+11000 expect hotspots 15
-+0 move 400 120
+3000 move 400 120
+wait interactive 90
++0 expect hotspots 15
++500 move 400 120
 +500 tap F1
 +800 shotfull 01_f1_display
 +0 tap Tab

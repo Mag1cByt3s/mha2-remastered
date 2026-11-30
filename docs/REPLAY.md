@@ -36,7 +36,7 @@ current segment, `+<t>` is relative to the previous event.
 | `wait menu [timeout_s]` | Block until the main menu is shown |
 | `wait room <prefix> [timeout_s]` | Block until the active room is `<prefix>` (e.g. `l/005`) |
 | `wait leave <prefix> [timeout_s]` | Block until a room other than `<prefix>` is active |
-| `wait interactive [timeout_s]` | Block until the room accepts input (hotspots collectable; ends monologues/cutscenes) |
+| `wait interactive [timeout_s]` | Block until the room accepts input (hotspots collectable for 1 s without a break; ends monologues/cutscenes) |
 | `<t> key down\|up <SDL key name>` | Key event (`Escape`, `Space`, `Left Ctrl`, `F1`, `A`, …) |
 | `<t> tap <SDL key name>` | Key down, release 80 ms later |
 | `<t> text <utf-8 text>` | Text input (e.g. savegame names) |
