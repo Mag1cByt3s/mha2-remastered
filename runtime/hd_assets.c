@@ -673,118 +673,280 @@ static char g_spr_room_prefix[64] = "";
 static size_t g_spr_room_prefix_len = 0;
 static uint32_t g_spr_room_gen = 1;
 
-/* ---- Background Room-Sprite Pre-Decoder Thread (eliminates first-frame micro-stutter) ---- */
-#define PREDEC_SLOTS 96
-typedef struct PredecEntry {
-    int sprite_id;
-    uint8_t *rgba;
-    int w, h;
-} PredecEntry;
+/* ---- Sprite decoder pool ----
+ * Three unpinned workers decode HD sprites ahead of their first draw, so the GL thread
+ * (the game's main thread) only uploads them. Priorities, highest first:
+ *   SPC_DEMAND  a sprite the GL thread is blocked on (hd_sprites_decode_rgba())
+ *   SPC_AHEAD   the next frames of an animation that just started (hd_sprites_prefetch())
+ *   SPC_ROOM    every sprite of the upcoming/current room (spr_set_room_target())
+ *   SPC_GLOBAL  the UI set g/ (hd_sprites_prefetch_ui())
+ * A miss waits for an in-flight decode instead of decoding the same file again; the HD
+ * sprite is always what gets drawn. Decoded sprites are handed over on use and freed after
+ * upload; leftovers of the previous room are dropped on a room change and unused
+ * look-ahead frames are capped at SPR_AHEAD_KEEP. */
+#define SPR_WORKERS    3
+#define SPR_AHEAD_KEEP 48
+#define SPR_MAX_DIM    4096
+enum { SPJ_NONE, SPJ_QUEUED, SPJ_DECODING, SPJ_READY };
+enum { SPC_DEMAND, SPC_AHEAD, SPC_ROOM, SPC_GLOBAL };
 
-static PredecEntry     g_predec[PREDEC_SLOTS];
-static pthread_mutex_t g_predec_mtx = PTHREAD_MUTEX_INITIALIZER;
-static pthread_cond_t  g_predec_cv  = PTHREAD_COND_INITIALIZER;
-static pthread_t       g_predec_thr;
-static int             g_predec_running = 0;
-static int             g_predec_stop    = 0;
-static uint32_t        g_predec_target_gen = 0;
-static char            g_predec_target_prefix[64] = "";
+typedef struct SprJob {
+    uint8_t state, cls;
+    uint8_t drop;     /* decoding job no longer wanted (room changed): discard the result */
+    uint32_t seq;
+    HdImageRGBA img;
+} SprJob;
 
-static void predec_clear_locked(void) {
-    for (int i = 0; i < PREDEC_SLOTS; i++) {
-        free(g_predec[i].rgba);
-        g_predec[i].rgba = NULL;
-        g_predec[i].sprite_id = -1;
-        g_predec[i].w = g_predec[i].h = 0;
+static SprJob         *g_spj = NULL;        /* [g_sprite_count] */
+static int            *g_spq = NULL;        /* queued sprite ids (unordered) */
+static int             g_spq_len = 0;
+static int            *g_spr_next = NULL;   /* next animation frame (name_fNNN+1), -1 = none */
+static int             g_spj_ahead_ready = 0;
+static uint32_t        g_spj_seq = 0;
+static char            g_spj_room[64] = "";
+static pthread_mutex_t g_spj_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_spj_work_cv = PTHREAD_COND_INITIALIZER;
+static pthread_cond_t  g_spj_done_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t       g_spj_thr[SPR_WORKERS];
+static int             g_spj_nthr = 0;
+static int             g_spj_stop = 0;
+
+static int shared_sprite_owner_of(const char *room, const char *rel_name);
+
+static void spj_queue_remove_at(int qi) {
+    g_spq[qi] = g_spq[--g_spq_len];
+}
+
+/* Queue sprite id with class cls, or raise the class of a queued job (caller holds lock) */
+static void spj_request_locked(int id, int cls) {
+    SprJob *j = &g_spj[id];
+    if (j->state == SPJ_READY || j->state == SPJ_DECODING) {
+        if (cls < j->cls) j->cls = (uint8_t)cls;
+        j->drop = 0;
+        return;
+    }
+    if (g_sprites[id].hd_w > SPR_MAX_DIM || g_sprites[id].hd_h > SPR_MAX_DIM) return;
+    if (j->state == SPJ_QUEUED) {
+        if (cls < j->cls) { j->cls = (uint8_t)cls; j->seq = ++g_spj_seq; }
+        return;
+    }
+    j->state = SPJ_QUEUED;
+    j->cls = (uint8_t)cls;
+    j->drop = 0;
+    j->seq = ++g_spj_seq;
+    g_spq[g_spq_len++] = id;
+    pthread_cond_signal(&g_spj_work_cv);
+}
+
+static void spj_free_ready_locked(int id) {
+    SprJob *j = &g_spj[id];
+    if (j->cls == SPC_AHEAD) g_spj_ahead_ready--;
+    free(j->img.rgba);
+    j->img = (HdImageRGBA){ NULL, 0, 0 };
+    j->state = SPJ_NONE;
+}
+
+/* Keep at most SPR_AHEAD_KEEP unused look-ahead frames (interrupted animations) */
+static void spj_trim_ahead_locked(void) {
+    while (g_spj_ahead_ready > SPR_AHEAD_KEEP) {
+        int oldest = -1;
+        for (int i = 0; i < g_sprite_count; i++) {
+            if (g_spj[i].state == SPJ_READY && g_spj[i].cls == SPC_AHEAD &&
+                (oldest < 0 || g_spj[i].seq < g_spj[oldest].seq)) oldest = i;
+        }
+        if (oldest < 0) break;
+        spj_free_ready_locked(oldest);
     }
 }
 
-static void *predec_worker_main(void *arg) {
-    (void)arg;
-    runtime_unpin_current_thread();
-    uint32_t last_gen = 0;
-    for (;;) {
-        char pref[64];
-        uint32_t cur_gen;
-        pthread_mutex_lock(&g_predec_mtx);
-        while (!g_predec_stop && g_predec_target_gen == last_gen) {
-            pthread_cond_wait(&g_predec_cv, &g_predec_mtx);
-        }
-        if (g_predec_stop) {
-            pthread_mutex_unlock(&g_predec_mtx);
-            break;
-        }
-        cur_gen = g_predec_target_gen;
-        snprintf(pref, sizeof(pref), "%s", g_predec_target_prefix);
-        predec_clear_locked();
-        pthread_mutex_unlock(&g_predec_mtx);
-
-        last_gen = cur_gen;
-        size_t plen = strlen(pref);
-        if (plen == 0 || !g_sprites || g_sprite_count <= 0) continue;
-
-        int slot = 0;
-        for (int i = 0; i < g_sprite_count && slot < PREDEC_SLOTS; i++) {
-            pthread_mutex_lock(&g_predec_mtx);
-            int abort_now = (g_predec_stop || g_predec_target_gen != cur_gen);
-            pthread_mutex_unlock(&g_predec_mtx);
-            if (abort_now) break;
-
-            if (strncmp(g_sprites[i].rel_name, pref, plen) != 0) continue;
-            if (g_sprites[i].hd_w > 4096 || g_sprites[i].hd_h > 4096) continue;
-            int nw = 0, nh = 0;
-            uint8_t *rgba = decode_image_ffmpeg(g_sprites[i].full_path, 0, 0, AV_PIX_FMT_RGBA, &nw, &nh);
-            if (!rgba) continue;
-
-            pthread_mutex_lock(&g_predec_mtx);
-            if (g_predec_stop || g_predec_target_gen != cur_gen) {
-                free(rgba);
-                pthread_mutex_unlock(&g_predec_mtx);
-                break;
+/* Switch the room set to prefix ("l/006/"): drop the previous room's queued and unused
+ * sprites, queue the new room's (incl. shared sprites it borrows from another room). */
+static void spr_set_room_target(const char *prefix) {
+    if (!g_spj || g_spj_nthr == 0) return;
+    pthread_mutex_lock(&g_spj_mtx);
+    if (strcmp(prefix, g_spj_room) != 0) {
+        snprintf(g_spj_room, sizeof(g_spj_room), "%s", prefix);
+        for (int qi = g_spq_len - 1; qi >= 0; qi--) {
+            SprJob *j = &g_spj[g_spq[qi]];
+            if (j->cls == SPC_ROOM) {
+                j->state = SPJ_NONE;
+                spj_queue_remove_at(qi);
             }
-            g_predec[slot].sprite_id = i;
-            g_predec[slot].rgba = rgba;
-            g_predec[slot].w = nw;
-            g_predec[slot].h = nh;
-            slot++;
-            pthread_mutex_unlock(&g_predec_mtx);
+        }
+        for (int i = 0; i < g_sprite_count; i++) {
+            SprJob *j = &g_spj[i];
+            if (j->cls != SPC_ROOM) continue;
+            if (j->state == SPJ_READY) spj_free_ready_locked(i);
+            else if (j->state == SPJ_DECODING) j->drop = 1;
+        }
+        size_t plen = strlen(prefix);
+        for (int i = 0; plen > 0 && i < g_sprite_count; i++) {
+            const char *n = g_sprites[i].rel_name;
+            if (strncmp(n, prefix, plen) == 0 || shared_sprite_owner_of(prefix, n)) {
+                spj_request_locked(i, SPC_ROOM);
+            }
         }
     }
+    pthread_mutex_unlock(&g_spj_mtx);
+}
+
+static void *spr_decoder_main(void *arg) {
+    (void)arg;
+    runtime_unpin_current_thread();
+    pthread_mutex_lock(&g_spj_mtx);
+    for (;;) {
+        while (!g_spj_stop && g_spq_len == 0) pthread_cond_wait(&g_spj_work_cv, &g_spj_mtx);
+        if (g_spj_stop) break;
+        int best = 0;
+        for (int qi = 1; qi < g_spq_len; qi++) {
+            const SprJob *a = &g_spj[g_spq[qi]], *b = &g_spj[g_spq[best]];
+            if (a->cls < b->cls || (a->cls == b->cls && a->seq < b->seq)) best = qi;
+        }
+        int id = g_spq[best];
+        spj_queue_remove_at(best);
+        SprJob *j = &g_spj[id];
+        j->state = SPJ_DECODING;
+        j->drop = 0;
+        pthread_mutex_unlock(&g_spj_mtx);
+
+        int w = 0, h = 0;
+        uint8_t *rgba = decode_image_ffmpeg(g_sprites[id].full_path, 0, 0, AV_PIX_FMT_RGBA, &w, &h);
+
+        pthread_mutex_lock(&g_spj_mtx);
+        if (!rgba || j->drop || g_spj_stop) {
+            free(rgba);
+            j->state = SPJ_NONE;
+        } else {
+            j->img = (HdImageRGBA){ rgba, w, h };
+            j->state = SPJ_READY;
+            if (j->cls == SPC_AHEAD) {
+                g_spj_ahead_ready++;
+                spj_trim_ahead_locked();
+            }
+        }
+        pthread_cond_broadcast(&g_spj_done_cv);
+    }
+    pthread_mutex_unlock(&g_spj_mtx);
     return NULL;
+}
+
+static int cmp_sprite_name(const void *a, const void *b) {
+    return strcmp(g_sprites[*(const int *)a].rel_name, g_sprites[*(const int *)b].rel_name);
+}
+
+/* Frame number of "<stem>_fNNN.<ext>" and the stem length, or -1 */
+static int sprite_frame_no(const char *name, size_t *stem_len) {
+    const char *f = strrchr(name, '_');
+    const char *dot = strrchr(name, '.');
+    if (!f || !dot || f[1] != 'f' || dot <= f + 2) return -1;
+    int n = 0;
+    for (const char *p = f + 2; p < dot; p++) {
+        if (*p < '0' || *p > '9') return -1;
+        n = n * 10 + (*p - '0');
+    }
+    *stem_len = (size_t)(f - name);
+    return n;
+}
+
+static void build_next_frame_table(void) {
+    int *order = (int *)malloc((size_t)g_sprite_count * sizeof(int));
+    if (!order) return;
+    for (int i = 0; i < g_sprite_count; i++) { order[i] = i; g_spr_next[i] = -1; }
+    qsort(order, (size_t)g_sprite_count, sizeof(int), cmp_sprite_name);
+    for (int k = 0; k + 1 < g_sprite_count; k++) {
+        const char *a = g_sprites[order[k]].rel_name, *b = g_sprites[order[k + 1]].rel_name;
+        size_t la, lb;
+        int fa = sprite_frame_no(a, &la), fb = sprite_frame_no(b, &lb);
+        if (fa >= 0 && fb == fa + 1 && la == lb && strncmp(a, b, la) == 0) g_spr_next[order[k]] = order[k + 1];
+    }
+    free(order);
+}
+
+static void spr_decoder_start(void) {
+    g_spj = (SprJob *)calloc((size_t)g_sprite_count, sizeof(SprJob));
+    g_spq = (int *)malloc((size_t)g_sprite_count * sizeof(int));
+    g_spr_next = (int *)malloc((size_t)g_sprite_count * sizeof(int));
+    if (!g_spj || !g_spq || !g_spr_next) return;
+    build_next_frame_table();
+    g_spq_len = 0;
+    g_spj_ahead_ready = 0;
+    g_spj_room[0] = '\0';
+    g_spj_stop = 0;
+    g_spj_nthr = 0;
+    for (int i = 0; i < SPR_WORKERS; i++) {
+        if (pthread_create(&g_spj_thr[g_spj_nthr], NULL, spr_decoder_main, NULL) == 0) g_spj_nthr++;
+    }
+}
+
+static void spr_decoder_stop(void) {
+    pthread_mutex_lock(&g_spj_mtx);
+    g_spj_stop = 1;
+    pthread_cond_broadcast(&g_spj_work_cv);
+    pthread_cond_broadcast(&g_spj_done_cv);
+    pthread_mutex_unlock(&g_spj_mtx);
+    for (int i = 0; i < g_spj_nthr; i++) pthread_join(g_spj_thr[i], NULL);
+    g_spj_nthr = 0;
+    if (g_spj) {
+        for (int i = 0; i < g_sprite_count; i++) free(g_spj[i].img.rgba);
+    }
+    free(g_spj); g_spj = NULL;
+    free(g_spq); g_spq = NULL; g_spq_len = 0;
+    free(g_spr_next); g_spr_next = NULL;
+}
+
+int hd_sprites_next_frame(int sprite_id) {
+    if (!g_spr_next || sprite_id < 0 || sprite_id >= g_sprite_count) return -1;
+    return g_spr_next[sprite_id];
+}
+
+void hd_sprites_prefetch(int sprite_id) {
+    if (!g_spj || g_spj_nthr == 0 || sprite_id < 0 || sprite_id >= g_sprite_count) return;
+    pthread_mutex_lock(&g_spj_mtx);
+    if (!g_spj_stop) spj_request_locked(sprite_id, SPC_AHEAD);
+    pthread_mutex_unlock(&g_spj_mtx);
+}
+
+void hd_sprites_prefetch_ui(void) {
+    if (!g_spj || g_spj_nthr == 0) return;
+    pthread_mutex_lock(&g_spj_mtx);
+    for (int i = 0; i < g_sprite_count && !g_spj_stop; i++) {
+        if (g_sprites[i].rel_name[0] == 'g' && g_sprites[i].rel_name[1] == '/') spj_request_locked(i, SPC_GLOBAL);
+    }
+    pthread_mutex_unlock(&g_spj_mtx);
 }
 
 const char *hd_sprites_room_prefix(void) {
     return g_spr_room_prefix;
 }
 
+/* "<dir>/<room>/" of e.g. "l/006/img/objBg.png" -> "l/006/" ("" if none) */
+static void room_prefix_of(const char *bg_rel_name, char out[64]) {
+    out[0] = '\0';
+    if (!bg_rel_name || !bg_rel_name[0]) return;
+    const char *s1 = strchr(bg_rel_name, '/');
+    const char *s2 = s1 ? strchr(s1 + 1, '/') : NULL;
+    if (!s2) return;
+    size_t len = (size_t)(s2 - bg_rel_name + 1);
+    if (len >= 64) return;
+    memcpy(out, bg_rel_name, len);
+    out[len] = '\0';
+}
+
 void hd_sprites_set_room_prefix(const char *bg_rel_name) {
-    char next_prefix[64] = "";
-    if (bg_rel_name && bg_rel_name[0]) {
-        /* Extract "<dir>/<room>/" from e.g. "l/006/img/objBg.png" -> "l/006/" */
-        const char *s1 = strchr(bg_rel_name, '/');
-        if (s1) {
-            const char *s2 = strchr(s1 + 1, '/');
-            if (s2) {
-                size_t len = (size_t)(s2 - bg_rel_name + 1);
-                if (len < sizeof(next_prefix)) {
-                    memcpy(next_prefix, bg_rel_name, len);
-                    next_prefix[len] = '\0';
-                }
-            }
-        }
-    }
+    char next_prefix[64];
+    room_prefix_of(bg_rel_name, next_prefix);
     if (strcmp(g_spr_room_prefix, next_prefix) != 0) {
         snprintf(g_spr_room_prefix, sizeof(g_spr_room_prefix), "%s", next_prefix);
         g_spr_room_prefix_len = strlen(g_spr_room_prefix);
         g_spr_room_gen++;
-        if (g_predec_running) {
-            pthread_mutex_lock(&g_predec_mtx);
-            snprintf(g_predec_target_prefix, sizeof(g_predec_target_prefix), "%s", next_prefix);
-            g_predec_target_gen = g_spr_room_gen;
-            pthread_cond_signal(&g_predec_cv);
-            pthread_mutex_unlock(&g_predec_mtx);
-        }
+        if (next_prefix[0]) spr_set_room_target(next_prefix);
     }
+}
+
+void hd_sprites_prefetch_room(const char *bg_rel_name) {
+    char prefix[64];
+    room_prefix_of(bg_rel_name, prefix);
+    if (prefix[0]) spr_set_room_target(prefix);
 }
 
 uint32_t hd_sprites_get_room_gen(void) {
@@ -802,16 +964,21 @@ static const struct { const char room[7], owner[7]; } k_shared_sprite_rooms[] = 
     { "l/033/", "l/029/" }, { "l/034/", "l/029/" }, { "l/035/", "l/029/" },
 };
 
-static int shared_sprite_of_active_room(const char *rel_name) {
+/* 1 if rel_name is a shared ("x") sprite that room borrows from its owner room */
+static int shared_sprite_owner_of(const char *room, const char *rel_name) {
     const char *base = strrchr(rel_name, '/');
     if (!base || base[1] != 'x') return 0;
     for (size_t i = 0; i < sizeof(k_shared_sprite_rooms) / sizeof(k_shared_sprite_rooms[0]); i++) {
-        if (strcmp(g_spr_room_prefix, k_shared_sprite_rooms[i].room) == 0 &&
+        if (strcmp(room, k_shared_sprite_rooms[i].room) == 0 &&
             strncmp(rel_name, k_shared_sprite_rooms[i].owner, 6) == 0) {
             return 1;
         }
     }
     return 0;
+}
+
+static int shared_sprite_of_active_room(const char *rel_name) {
+    return shared_sprite_owner_of(g_spr_room_prefix, rel_name);
 }
 
 static int sprite_allowed_in_active_room(const char *rel_name) {
@@ -1097,29 +1264,12 @@ static void hd_sprites_init(const char *hd_dir) {
     if (g_sprite_count > 0) {
         fprintf(stderr, "[HD] Indexed %d HD RGBA sprite(s) from '%s'%s\n",
                 g_sprite_count, spr_dir, g_spr_cache_dirty ? " (cache updated)" : " (cached)");
-        for (int i = 0; i < PREDEC_SLOTS; i++) {
-            g_predec[i].sprite_id = -1;
-            g_predec[i].rgba = NULL;
-        }
-        g_predec_stop = 0;
-        if (pthread_create(&g_predec_thr, NULL, predec_worker_main, NULL) == 0) {
-            g_predec_running = 1;
-        }
+        spr_decoder_start();
     }
 }
 
 static void hd_sprites_shutdown(void) {
-    if (g_predec_running) {
-        pthread_mutex_lock(&g_predec_mtx);
-        g_predec_stop = 1;
-        pthread_cond_signal(&g_predec_cv);
-        pthread_mutex_unlock(&g_predec_mtx);
-        pthread_join(g_predec_thr, NULL);
-        g_predec_running = 0;
-        pthread_mutex_lock(&g_predec_mtx);
-        predec_clear_locked();
-        pthread_mutex_unlock(&g_predec_mtx);
-    }
+    spr_decoder_stop();
     free(g_sprites);
     g_sprites = NULL;
     g_sprite_count = 0;
@@ -1329,20 +1479,31 @@ int hd_sprites_match_rect(const void *pixels, int surf_w, int surf_h, int pitch,
 
 int hd_sprites_decode_rgba(int sprite_id, HdImageRGBA *out) {
     if (!out || !g_sprites || sprite_id < 0 || sprite_id >= g_sprite_count) return -1;
-    if (g_predec_running) {
-        pthread_mutex_lock(&g_predec_mtx);
-        for (int i = 0; i < PREDEC_SLOTS; i++) {
-            if (g_predec[i].sprite_id == sprite_id && g_predec[i].rgba) {
-                out->rgba = g_predec[i].rgba;
-                out->width = g_predec[i].w;
-                out->height = g_predec[i].h;
-                g_predec[i].rgba = NULL;
-                g_predec[i].sprite_id = -1;
-                pthread_mutex_unlock(&g_predec_mtx);
-                return 0;
-            }
+    if (g_spj && g_spj_nthr > 0) {
+        pthread_mutex_lock(&g_spj_mtx);
+        SprJob *j = &g_spj[sprite_id];
+        if (j->state == SPJ_DECODING) {
+            /* a worker is on it: wait instead of decoding the same file twice */
+            j->cls = SPC_DEMAND;
+            j->drop = 0;
+            while (j->state == SPJ_DECODING && !g_spj_stop) pthread_cond_wait(&g_spj_done_cv, &g_spj_mtx);
         }
-        pthread_mutex_unlock(&g_predec_mtx);
+        if (j->state == SPJ_READY) {
+            if (j->cls == SPC_AHEAD) g_spj_ahead_ready--;
+            *out = j->img;
+            j->img = (HdImageRGBA){ NULL, 0, 0 };
+            j->state = SPJ_NONE;
+            pthread_mutex_unlock(&g_spj_mtx);
+            return 0;
+        }
+        if (j->state == SPJ_QUEUED) {
+            /* not started yet: decoding it here is as fast as waiting for a worker */
+            for (int qi = 0; qi < g_spq_len; qi++) {
+                if (g_spq[qi] == sprite_id) { spj_queue_remove_at(qi); break; }
+            }
+            j->state = SPJ_NONE;
+        }
+        pthread_mutex_unlock(&g_spj_mtx);
     }
     int nw = 0, nh = 0;
     uint8_t *rgba = decode_image_ffmpeg(g_sprites[sprite_id].full_path, 0, 0, AV_PIX_FMT_RGBA, &nw, &nh);

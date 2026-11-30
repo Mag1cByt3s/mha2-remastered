@@ -43,6 +43,14 @@ void hd_sprites_set_room_prefix(const char *bg_rel_name);
 /* Active room prefix derived from the last HD background (e.g. "l/006/"), "" if none. */
 const char *hd_sprites_room_prefix(void);
 uint32_t hd_sprites_get_room_gen(void);
+/* Sprite decoder pool (decodes ahead of the first draw; any thread):
+ * prefetch_room() starts the room set of the background about to be shown,
+ * prefetch() queues one sprite (animation look-ahead), prefetch_ui() the g/ set.
+ * next_frame() is the id of "<stem>_f<N+1>" for "<stem>_f<N>", -1 if none. */
+void hd_sprites_prefetch_room(const char *bg_rel_name);
+void hd_sprites_prefetch(int sprite_id);
+void hd_sprites_prefetch_ui(void);
+int  hd_sprites_next_frame(int sprite_id);
 
 /* Match a color-keyed sprite frame rect inside a guest DirectDraw surface against indexed HD sprites.
  * Returns sprite index >= 0 on match, or -1 if no match. */

@@ -237,9 +237,36 @@ static void maybe_backup_savegames(void) {
     closedir(d);
 }
 
-/* Cached decoded HD cursor RGBA so we never re-decode PNG per frame */
-static int g_hd_cur_cached_id = -1;
-static HdImageRGBA g_hd_cur_cached_img = { NULL, 0, 0 };
+/* Decoded HD cursor frames (LRU), so a hover animation (mcArrow f000 <-> f001) or a cursor
+ * change never decodes the same file again */
+#define HD_CURSOR_CACHE 8
+static struct {
+    int id;             /* sprite id, -1 = empty */
+    uint32_t last_use;
+    HdImageRGBA img;
+} g_hd_cur_cache[HD_CURSOR_CACHE] = {
+    { .id = -1 }, { .id = -1 }, { .id = -1 }, { .id = -1 },
+    { .id = -1 }, { .id = -1 }, { .id = -1 }, { .id = -1 },
+};
+static uint32_t g_hd_cur_clock = 0;
+
+static const HdImageRGBA *hd_cursor_image(int spr_id) {
+    int victim = 0;
+    for (int i = 0; i < HD_CURSOR_CACHE; i++) {
+        if (g_hd_cur_cache[i].id == spr_id) {
+            g_hd_cur_cache[i].last_use = ++g_hd_cur_clock;
+            return &g_hd_cur_cache[i].img;
+        }
+        if (g_hd_cur_cache[i].last_use < g_hd_cur_cache[victim].last_use) victim = i;
+    }
+    HdImageRGBA img = { NULL, 0, 0 };
+    if (hd_sprites_decode_rgba(spr_id, &img) != 0 || !img.rgba) return NULL;
+    hd_sprites_free_rgba(&g_hd_cur_cache[victim].img);
+    g_hd_cur_cache[victim].id = spr_id;
+    g_hd_cur_cache[victim].last_use = ++g_hd_cur_clock;
+    g_hd_cur_cache[victim].img = img;
+    return &g_hd_cur_cache[victim].img;
+}
 
 /* Reusable premultiplied RGBA patch buffer for 1x unmatched blits & Lock/Unlock diffs */
 static uint32_t *g_patch_rgba_buf = NULL;
@@ -592,19 +619,11 @@ static void upload_cursor_sprite(DDrawSurface *src, int sx0, int sy0, int sw, in
     if (g_cfg.hd_assets_enabled && g_cfg.hd_sprites_enabled && hd_sprites_count() > 0) {
         int spr_id = lookup_surface_sprite(src, sx0, sy0, sw, sh, use_ck, ck_lo, ck_hi);
         if (spr_id >= 0) {
-            if (g_hd_cur_cached_id != spr_id) {
-                hd_sprites_free_rgba(&g_hd_cur_cached_img);
-                g_hd_cur_cached_id = -1;
-                if (hd_sprites_decode_rgba(spr_id, &g_hd_cur_cached_img) == 0) {
-                    g_hd_cur_cached_id = spr_id;
-                }
-            }
-            if (g_hd_cur_cached_id == spr_id && g_hd_cur_cached_img.rgba) {
-                int hw = g_hd_cur_cached_img.width;
-                int hh = g_hd_cur_cached_img.height;
+            const HdImageRGBA *cur = hd_cursor_image(spr_id);
+            if (cur) {
                 uint64_t hd_hash = 0x4844435552534F52ull ^ ((uint64_t)(uint32_t)spr_id * 1099511628211ull);
-                gl_renderer_set_cursor((const uint32_t *)g_hd_cur_cached_img.rgba,
-                                       hw, hh, sw, sh, hot_x, hot_y, hd_hash);
+                gl_renderer_set_cursor((const uint32_t *)cur->rgba,
+                                       cur->width, cur->height, sw, sh, hot_x, hot_y, hd_hash);
                 return;
             }
         }

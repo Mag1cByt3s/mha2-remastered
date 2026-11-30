@@ -238,6 +238,7 @@ int main(int argc, char **argv) {
     game_patches_install();
     ddraw_install_rle_hooks();
     hd_assets_init(g_cfg.hd_assets_dir);
+    if (g_cfg.hd_sprites_enabled) hd_sprites_prefetch_ui(); /* UI sprites (~47 MB decoded) */
     win32_kernel_init();
     win32_user_gdi_init();
     win32_dsound_init();

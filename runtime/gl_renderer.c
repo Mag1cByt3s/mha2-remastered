@@ -1278,6 +1278,38 @@ static void destroy_sprite_gl_cache(void) {
     g_spr_gl_resident = 0;
 }
 
+#define SPRITE_LOOKAHEAD 6 /* animation frames decoded ahead of the current one */
+
+/* 1 if sprite_id is on the GPU; marks it used, so frames about to be shown are not the
+ * next LRU victims (frames of an earlier run of the animation are the oldest entries) */
+static int sprite_tex_touch(int sprite_id) {
+    for (int i = 0; i < MAX_SPRITE_GL_CACHE; i++) {
+        if (g_spr_gl_cache[i].in_use && g_spr_gl_cache[i].sprite_id == sprite_id) {
+            g_spr_gl_cache[i].last_used = g_spr_gl_tick;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Queue the next SPRITE_LOOKAHEAD frames of an animation that are not on the GPU yet
+ * (frames of an earlier run may have been evicted from the cache meanwhile). */
+static void sprite_lookahead(int sprite_id) {
+    for (int k = 0, id = sprite_id; k < SPRITE_LOOKAHEAD; k++) {
+        id = hd_sprites_next_frame(id);
+        if (id < 0) break;
+        if (!sprite_tex_touch(id)) hd_sprites_prefetch(id);
+    }
+}
+
+/* Frame drawn from the cache: refill the look-ahead window when the frame changes */
+static void sprite_lookahead_on_hit(int sprite_id) {
+    static int last_id = -1;
+    if (sprite_id == last_id || hd_sprites_next_frame(sprite_id) < 0) return;
+    last_id = sprite_id;
+    sprite_lookahead(sprite_id);
+}
+
 static SpriteGlEntry *get_or_upload_sprite_tex(int sprite_id) {
     if (sprite_id < 0) return NULL;
     g_spr_gl_tick++;
@@ -1287,6 +1319,7 @@ static SpriteGlEntry *get_or_upload_sprite_tex(int sprite_id) {
         SpriteGlEntry *e = &g_spr_gl_cache[i];
         if (e->in_use && e->sprite_id == sprite_id) {
             e->last_used = g_spr_gl_tick;
+            sprite_lookahead_on_hit(sprite_id);
             return e;
         }
         if (!e->in_use) {
@@ -1299,8 +1332,9 @@ static SpriteGlEntry *get_or_upload_sprite_tex(int sprite_id) {
     }
     HdImageRGBA img = { NULL, 0, 0 };
     if (hd_sprites_decode_rgba(sprite_id, &img) != 0 || !img.rgba) return NULL;
-    GLint max_tex = 16384;
-    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
+    sprite_lookahead(sprite_id); /* an animation started: prepare its next frames */
+    static GLint max_tex = 0;
+    if (!max_tex) glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max_tex);
     if (img.width <= 0 || img.height <= 0 || img.width > max_tex || img.height > max_tex) {
         free(img.rgba);
         return NULL;
@@ -1639,6 +1673,7 @@ static BgTexEntry *bg_cache_acquire(int asset_id) {
 
 void gl_renderer_prefetch_hd_background(int asset_id) {
     if (asset_id < 0) return;
+    if (g_cfg.hd_sprites_enabled) hd_sprites_prefetch_room(hd_assets_get_name(asset_id));
     /* Racy read from a guest thread: a stale answer only costs or skips one prefetch */
     for (int i = 0; i < BG_TEX_CACHE_SIZE; i++) {
         if (__atomic_load_n(&g_bg_cache[i].asset_id, __ATOMIC_RELAXED) == asset_id) return;
