@@ -401,16 +401,18 @@ def main():
                 pad = 0 if has_t2 else 4
                 pad4 = pad * scale
                 if pad > 0:
+                    # Edge-replicate the mask too: zero padding faded sprites that are opaque up to
+                    # their border (seams in split rooms, see tools/fix_sprite_edges.py).
                     rgb = np.pad(rgb, ((pad, pad), (pad, pad), (0, 0)), mode="edge")
-                    a = np.pad(a, ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
+                    a = np.pad(a, ((pad, pad), (pad, pad)), mode="edge")
                 c4 = upscale_fast(desc, rgb, device)
                 a_rgb = np.stack([a, a, a], axis=-1)
                 a4 = upscale_fast(desc, a_rgb, device)[:, :, 0]
+                if not has_t2:  # blur while the padding is still there, so borders stay intact
+                    a4 = np.asarray(Image.fromarray(a4, "L").filter(ImageFilter.GaussianBlur(radius=1.0)))
                 if pad4 > 0:
                     c4 = c4[pad4 : pad4 + th, pad4 : pad4 + tw]
                     a4 = a4[pad4 : pad4 + th, pad4 : pad4 + tw]
-                if not has_t2:
-                    a4 = np.asarray(Image.fromarray(a4, "L").filter(ImageFilter.GaussianBlur(radius=1.0)))
                 a4 = np.where(a4 <= 8, 0, np.where(a4 >= 248, 255, a4)).astype(np.uint8)
             out = np.dstack([c4, a4])
             dst = os.path.join(spr_root, rel_stem + ".webp")

@@ -170,7 +170,7 @@ def main():
                 a = rgba[:, :, 3]
                 if pad > 0:
                     rgb = np.pad(rgb, ((pad, pad), (pad, pad), (0, 0)), mode="edge")
-                    a = np.pad(a, ((pad, pad), (pad, pad)), mode="constant", constant_values=0)
+                    a = np.pad(a, ((pad, pad), (pad, pad)), mode="edge")  # zeros faded opaque borders
                 Image.fromarray(rgb, "RGB").save(os.path.join(in_dir, f"{i:05d}_c.png"))
                 Image.fromarray(np.stack([a, a, a], axis=-1), "RGB").save(os.path.join(in_dir, f"{i:05d}_a.png"))
             run_upscaler(cmd_prefix, in_dir, out_dir, args.model, mdir, args.gpu, args.scale)
@@ -189,11 +189,11 @@ def main():
                     c_img = c_img.resize((ptw, pth), Image.LANCZOS)
                 if a_img.size != (ptw, pth):
                     a_img = a_img.resize((ptw, pth), Image.LANCZOS)
+                if args.non_tbl2:  # blur while the padding is still there, so borders stay intact
+                    a_img = a_img.filter(ImageFilter.GaussianBlur(radius=1.0))
                 if pad4 > 0:
                     c_img = c_img.crop((pad4, pad4, pad4 + tw, pad4 + th))
                     a_img = a_img.crop((pad4, pad4, pad4 + tw, pad4 + th))
-                if args.non_tbl2:
-                    a_img = a_img.filter(ImageFilter.GaussianBlur(radius=1.0))
                 a4 = np.array(a_img)
                 a4 = np.where(a4 <= 8, 0, np.where(a4 >= 248, 255, a4)).astype(np.uint8)
                 out = np.dstack([np.array(c_img), a4])
