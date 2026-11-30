@@ -4,6 +4,17 @@ All notable changes to the **Moorhuhn Adventure 2: Der Fluch des Goldes — Nati
 
 ---
 
+## [v5.7.0 — Readable Dialogs: Darker Boxes, Lines Until Click] (2026-11-30)
+
+### New
+- **Dialog Lines That Wait for You** (`F1` → `3. ASSETS & TEXT` → `Dialog Lines`): in the original, every spoken line disappears after a fixed time computed from its length (there is no voice audio to follow), so slow readers miss lines. Set the option to `WAIT FOR CLICK` and each line stays on screen until you click (mouse, a key or controller A), the same input that already skipped lines early. Lines the game never lets you skip keep their original timing, so nothing can get stuck. Off by default; saved as `dialog_hold` in `mha2_settings.ini`.
+- **Darker Dialog Boxes** (`F1` → `3. ASSETS & TEXT` → `Dialog Box Backing`): the box behind spoken lines darkened the scene by only about 16 %, so white text was hard to read over bright rooms like the Egyptian desert. It is now noticeably darker by default (`Darker`, ~47 %); `Dark` (~67 %) goes further and `Original (Light)` restores the 2005 look. Only the dialog boxes change: the game draws room transitions and menus with the same shading routine, and those keep their original strength. Saved as `dialog_box_shade`.
+
+### Fixes
+- **Thin Line Across the Desert Rooms (HD pack)**: the outdoor rooms are built from stacked layers (sky, drifting clouds, a horizon mask, ground). The sprite upscaler padded the transparency mask of hard-edged sprites with "transparent" before upscaling and blurred it afterwards, so sprites that are opaque right up to their border (the horizon masks, foreground frame pieces, some props and items; 433 of 802 such sprites) came out 5–20 % see-through along the last 1–2 pixels. Where a layer ends, the bright sky behind it showed through as a faint horizontal line (most visible on arriving in Egypt). The upscalers now repeat the edge pixels instead (`tools/upscale_transformer.py`, `tools/upscale_alpha_sprites.py`). **If you built your HD pack before this version**, run `python3 tools/fix_sprite_edges.py` once: it repairs the affected sprites in place in under a minute without a GPU (only Pillow + NumPy) and backs up the originals.
+
+---
+
 ## [v5.6.5 — Smoother Sprites in New Rooms and Animations] (2026-11-30)
 
 ### Improvements
