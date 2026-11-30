@@ -4,6 +4,13 @@ All notable changes to the **Moorhuhn Adventure 2: Der Fluch des Goldes — Nati
 
 ---
 
+## [v5.6.5 — Smoother Sprites in New Rooms and Animations] (2026-11-30)
+
+### Improvements
+- **Fewer Hitches When Sprites Appear for the First Time**: HD sprites (room objects, the chicken's animations, the cursor) were decoded on the game's main thread the first time they were drawn: up to 17 ms each, a dropped frame every time, 76 of them in the first two rooms alone. A pool of three background threads now decodes them ahead of time: the whole room as soon as it is loaded, the next frames of an animation while the current one is shown, and the interface at startup. If a sprite is not ready yet, the game waits for exactly that one; the blurry original is never shown instead. In the same test run, 10 sprites were still decoded on the main thread (67 ms instead of 427 ms); what remains are walk frames right after a change of direction, which the game picks by distance walked. The cursor no longer decodes its image again on every hover change.
+
+---
+
 ## [v5.6.4 — Menus Ready at Startup] (2026-11-29)
 
 ### Improvements
