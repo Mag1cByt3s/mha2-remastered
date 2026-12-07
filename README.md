@@ -156,6 +156,8 @@ nix-shell --run "make lift && make -j$(nproc)"
 
 Mit Flakes geht es auch per `nix develop` (gleiche Umgebung wie `shell.nix`, nixpkgs über `flake.lock` festgelegt).
 
+Nach einem NixOS-Systemupdate baut `./play.sh` das Spiel beim nächsten Start einmal komplett neu (ein Binary mit der alten glibc kann den neuen Grafiktreiber nicht laden und startet sonst nur im kleinen 800×600-Notfallfenster ohne Remaster und ohne `F1`-Menü). Wer `./mha2_linux` direkt startet, baut vorher selbst: `nix-shell --run "make -j$(nproc)"`.
+
 <br>
 
 ### Standard-Linux (Ubuntu / Debian / Fedora / Arch)
@@ -490,6 +492,8 @@ nix-shell --run "make lift && make -j$(nproc)"
 ```
 
 With flakes, `nix develop` gives the same environment as `shell.nix` (nixpkgs pinned by `flake.lock`).
+
+After a NixOS system update, `./play.sh` rebuilds the game completely once on the next launch (a binary linked against the old glibc cannot load the new graphics driver and would only start in the small 800×600 emergency window, without the remaster and without the `F1` menu). If you start `./mha2_linux` directly, rebuild first: `nix-shell --run "make -j$(nproc)"`.
 
 <br>
 

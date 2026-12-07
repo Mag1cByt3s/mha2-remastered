@@ -155,6 +155,9 @@ void gl_config_load(const char *path) {
 
 
 void gl_config_save(const char *path) {
+    /* The no-GL fallback window cannot show any remaster setting, so its hotkeys/exit must not
+     * overwrite the player's settings (e.g. F11/F6 pressed while trying to get the HD back). */
+    if (g_sdl_window && !gl_renderer_is_active()) return;
     const char *p = (path && path[0]) ? path : g_ini_path;
     FILE *f = fopen(p, "w");
     if (!f) return;
@@ -1394,9 +1397,12 @@ int gl_renderer_init(const char *title, int w, int h) {
         g_sdl_window = SDL_CreateWindow(
             title ? title : "Moorhuhn Adventure 2: Der Fluch des Goldes [Remastered v3]",
             SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, init_w, init_h, flags);
+        const char *gl_fail = "SDL_CreateWindow(SDL_WINDOW_OPENGL)";
         if (g_sdl_window) {
             g_gl_ctx = SDL_GL_CreateContext(g_sdl_window);
-            if (g_gl_ctx && load_gl_procs()) {
+            gl_fail = !g_gl_ctx        ? "SDL_GL_CreateContext(3.3 Core)"
+                    : !load_gl_procs() ? "loading the OpenGL 3.3 entry points" : NULL;
+            if (!gl_fail) {
                 g_prog_upscale    = link_program(VS_FULLSCREEN, FS_UPSCALE);
                 g_prog_sidebar    = link_program(VS_FULLSCREEN, FS_SIDEBAR);
                 g_prog_osd        = link_program(VS_OSD, FS_OSD);
@@ -1430,7 +1436,17 @@ int gl_renderer_init(const char *title, int w, int h) {
                     gl_renderer_show_toast("Remastered v5 | Press F1 for Graphics & Remaster FX Menu | F11:Fullscreen | F12:Aspect");
                     return 1;
                 }
+                gl_fail = "compiling the remaster shaders";
             }
+        }
+        /* The fallback below has no shaders, HD canvas or F1 menu: say why, loudly. */
+        fprintf(stderr,
+                "[GL] ERROR: OpenGL 3.3 Core is unavailable (%s failed: %s; video driver %s).\n"
+                "[GL] Running the plain 800x600 fallback WITHOUT the remaster (no HD, no F1 menu).\n"
+                "[GL] On NixOS after a system update: rebuild against the new libraries\n"
+                "[GL]   (nix-shell --run make), ./play.sh does this automatically.\n",
+                gl_fail, SDL_GetError(), vdrv ? vdrv : "?");
+        if (g_sdl_window) {
             if (g_gl_ctx) { SDL_GL_DeleteContext(g_gl_ctx); g_gl_ctx = NULL; }
             SDL_DestroyWindow(g_sdl_window);
             g_sdl_window = NULL;

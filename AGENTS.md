@@ -48,6 +48,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 - **Overridable variables (`?=`):** `CC`, `PKG_CFG`, `BUILD_DIR` (default `build`), `TARGET` (default `mha2_linux`), `SDL_CFLAGS`, and `SDL_LIBS` (queried for `PKG_DEPS` = `sdl2 SDL2_ttf libavformat libavcodec libswscale libavutil gl`).
 - **Header dependency tracking:** `CFLAGS_COMMON` enables `-MMD -MP` (`build/*.d` included via `-include $(RT_DEPS) $(GEN_DEPS)`), and `$(BUILD_DIR)/rt_%.o` includes `recomp/gen/funcs.h`.
 - **Fail-fast checks (skipped for `clean` and `lift`):** Build aborts explicitly if `recomp/gen/dispatch.c` is missing (run `make lift`) or `SDL_LIBS` resolves empty.
+- **Build-environment stamp:** `$(BUILD_DIR)/build_env.stamp` (compiler path + version, all compile/link flags; rewritten only on change, like `version.h`) is a prerequisite of every object, the tests and the link. `shell.nix` uses `<nixpkgs>`, so after a NixOS system update `nix-shell` has new store paths: without the stamp the unchanged checkout kept a binary on the old glibc, which cannot load the new `/run/opengl-driver` Mesa (`GLIBC_2.43 not found` → "Could not get EGL display") and the game silently ran the no-GL fallback. Headless `offscreen` replays reach NVIDIA's EGL instead and did not notice.
 - **No implicit `make lift` trigger:** `Makefile` intentionally does **not** auto-run `recomp/lift.py` on timestamp changes because the Ubuntu 22.04 portable container (`tools/Containerfile.portable`) compiles pre-lifted `recomp/gen/*.c` without installing `python3-capstone`. Always run `make lift` manually when changing `recomp/lift.py`.
 
 ### Portable Linux Release Build (`work/dist/`)
@@ -106,7 +107,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 - `tools/install_desktop.sh`: Local NixOS launcher icon (`walkS_f000.webp`) & `.desktop` installer.
 - `tools/release_notes.sh vX.Y.Z`: prints a version's CHANGELOG section as the annotated release-tag message.
 - `tools/update.sh`: automatic updater for `git clone` installs (newest `vX.Y[.Z]` release tag, fast-forward only, save/settings backup to `backups/update-*`, incremental re-lift/rebuild, `build/update.log`). Tested by `tests/test_update.sh`.
-- `tools/regress.sh` (`make regress`): headless sandboxed replay regression runner (fresh `--game-dir` sandbox per script, local RMSE baselines in `work/regress_baseline/`, `--strict-mem`, `#! threshold` per-shot overrides, `MHA2_BIN` override).
+- `tools/regress.sh` (`make regress`): headless sandboxed replay regression runner (fresh `--game-dir` sandbox per script, local RMSE baselines in `work/regress_baseline/`, `--strict-mem`, `#! threshold` per-shot overrides, `MHA2_BIN` override; a run without the `[GL] OpenGL 3.3 Core` init line fails).
 
 ### Tests & Docs (`tests/`, `docs/`)
 - `tests/test_update.sh` (`make test`): updater scenarios on throwaway git repos with a stub build.
@@ -152,6 +153,7 @@ Guidance for coding agents working on the **Moorhuhn Adventure 2: Der Fluch des 
 7. **GL Thread Ownership & Resource Teardown:**
    - `gl_renderer_shutdown()` and `SDL_Quit()` (including from `ExitProcess`/`TerminateProcess` in `runtime/win32_kernel.c`) must only run on the GL thread (`gl_renderer_is_gl_thread()`).
    - Any new GL texture/FBO/program added in `runtime/gl_renderer.c` (such as `g_dialog_log_tex` via `gl_dialog_log_shutdown()` and `g_remastered_badge_tex`) must be deleted inside `gl_renderer_shutdown()`.
+   - The `SDL_Renderer` fallback at the end of `gl_renderer_init()` (no OpenGL 3.3 Core: 800×600, no HD, no `F1` menu) is meant for `SDL_VIDEODRIVER=dummy`. On a real display it must keep logging `[GL] ERROR: …` with `SDL_GetError()`, and `gl_config_save()` stays a no-op while it runs (hotkeys there would persist settings the player cannot see).
    - HD backgrounds live in the `g_bg_cache[]` GPU texture cache (`bg_cache_acquire()`); `g_bg_hd_tex`/`g_bg_wide_tex` only alias the active entry. Never go back to a single re-uploaded texture: screens such as the `m/012` picture minigame blit from two backgrounds per frame.
 
 8. **Lock-Free Audio Config Atomics:**

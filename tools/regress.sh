@@ -7,7 +7,7 @@
 # mha2_settings.ini are never touched. "#! ini <key>=<value>" lines in a script
 # pre-seed the sandbox's mha2_settings.ini (settings as a player would have saved them).
 #
-# Checks per script: exit code 0, "[replay] PASS", no crash/fatal markers, and
+# Checks per script: exit code 0, "[replay] PASS", an OpenGL context, no crash/fatal markers, and
 # (if a local baseline exists) screenshot RMSE <= threshold. Baselines contain
 # copyrighted game imagery and live under work/ (gitignored) only.
 #
@@ -108,6 +108,8 @@ for script in "${SCRIPTS[@]}"; do
     grep -q '^\[replay\] PASS' "$dir/game.log" || problems+=("no PASS line")
     bad=$(grep -E 'MHA2 CRASH|FATAL|#DE|LIFT ERROR|UNIMPLEMENTED|guest spinlock .* contended' "$dir/game.log" | head -3)
     [ -z "$bad" ] || problems+=("log: $bad")
+    # the 800x600 no-GL fallback still replays fine, but it is not the remaster
+    grep -q '^\[GL\] OpenGL 3.3 Core' "$dir/game.log" || problems+=("no OpenGL context (no-GL fallback renderer)")
     grep '^\[replay\] FAIL' "$dir/game.log" | head -1 | sed 's/^/    /'
     if [ $UPDATE -eq 1 ]; then
       mkdir -p "$BASELINE/$name"

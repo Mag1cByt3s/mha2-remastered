@@ -70,6 +70,14 @@ TARGET ?= mha2_linux
 # a new version recompiles runtime/main.c alone.
 MHA2_VERSION ?= $(shell git describe --tags --match 'v[0-9]*.[0-9]*' --always --dirty 2>/dev/null || echo unknown)
 
+# Build environment fingerprint: the compiler (on NixOS a store path that changes with glibc),
+# its version and all compile/link flags (on NixOS the SDL/FFmpeg/GL store paths). make only
+# tracks source files: after a NixOS system update, nix-shell (<nixpkgs>) brings new
+# libraries, but an unchanged checkout kept the binary linked against the old glibc, which
+# cannot load the new GL driver - the game then fell back to an 800x600 window without the
+# remaster. A changed fingerprint rebuilds everything (rewritten only when it changes).
+BUILD_ENV := $(shell command -v $(CC)) | $(shell $(CC) --version 2>/dev/null | head -n 1) | $(CFLAGS_RT) | $(CFLAGS_GEN) | $(LDFLAGS)
+
 .PHONY: all clean lift test regress FORCE
 
 all: $(TARGET)
@@ -84,15 +92,21 @@ $(BUILD_DIR)/version.h: FORCE | $(BUILD_DIR)
 	@printf '#define MHA2_VERSION "%s"\n' '$(MHA2_VERSION)' > $@.tmp
 	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else mv -f $@.tmp $@; fi
 
+$(BUILD_DIR)/build_env.stamp: FORCE | $(BUILD_DIR)
+	@printf '%s\n' '$(BUILD_ENV)' > $@.tmp
+	@if cmp -s $@.tmp $@; then rm -f $@.tmp; else \
+		[ ! -f $@ ] || echo "Build environment changed (compiler/libraries, e.g. a system update): rebuilding everything"; \
+		mv -f $@.tmp $@; fi
+
 $(BUILD_DIR)/rt_main.o: $(BUILD_DIR)/version.h
 
-$(BUILD_DIR)/rt_%.o: runtime/%.c runtime/cpu.h runtime/runtime.h runtime/gl_renderer.h runtime/gl_internal.h runtime/hd_assets.h recomp/gen/imports.h recomp/gen/funcs.h | $(BUILD_DIR)
+$(BUILD_DIR)/rt_%.o: runtime/%.c runtime/cpu.h runtime/runtime.h runtime/gl_renderer.h runtime/gl_internal.h runtime/hd_assets.h recomp/gen/imports.h recomp/gen/funcs.h $(BUILD_DIR)/build_env.stamp | $(BUILD_DIR)
 	$(CC) $(CFLAGS_RT) -c $< -o $@
 
-$(BUILD_DIR)/gen_%.o: recomp/gen/%.c runtime/cpu.h recomp/gen/funcs.h | $(BUILD_DIR)
+$(BUILD_DIR)/gen_%.o: recomp/gen/%.c runtime/cpu.h recomp/gen/funcs.h $(BUILD_DIR)/build_env.stamp | $(BUILD_DIR)
 	$(CC) $(CFLAGS_GEN) -c $< -o $@
 
-$(TARGET): $(RT_OBJS) $(GEN_OBJS)
+$(TARGET): $(RT_OBJS) $(GEN_OBJS) $(BUILD_DIR)/build_env.stamp
 	$(CC) $(RT_OBJS) $(GEN_OBJS) -o $@.tmp $(LDFLAGS)
 	mv -f $@.tmp $@
 	@echo "Built native Linux static recompilation: ./$(TARGET)"
@@ -100,6 +114,7 @@ $(TARGET): $(RT_OBJS) $(GEN_OBJS)
 # Standalone runtime unit/stress tests (no SDL, no recomp/gen/ required)
 TESTS := $(BUILD_DIR)/test_guest_sync $(BUILD_DIR)/test_guest_cs $(BUILD_DIR)/test_guest_mem $(BUILD_DIR)/test_cpu_semantics $(BUILD_DIR)/test_input_bindings $(BUILD_DIR)/test_text_wrap $(BUILD_DIR)/test_audio_limiter $(BUILD_DIR)/test_cp1252
 TEST_CFLAGS := -O2 -g -Wall -Wextra -Iruntime $(SAN_FLAGS)
+$(TESTS): $(BUILD_DIR)/build_env.stamp
 
 test: $(TESTS)
 	@set -e; for t in $(TESTS); do echo "== $$t"; $$t; done

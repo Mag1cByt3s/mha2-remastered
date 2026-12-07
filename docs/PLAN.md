@@ -420,3 +420,19 @@ DirectDraw heuristics and `recomp/lift.py` reviewed on their hot paths only.
       border is opaque; idempotent; backup). Seam contrast at the line: 14.9 -> 6.9 (rows around: 4-5);
       what remains is the texture change between two separately upscaled layers and a top row of
       the opaque `objBgU` ~2 levels darker (opaque sprites are upscaled unpadded; not visible).
+
+#### F5. No OpenGL after a NixOS system update (`Makefile`, `runtime/gl_renderer.c`)
+- [x] Reported: `./play.sh` suddenly opened a small low-res window, `F1` did nothing. The binary
+      (linked 2026-12-02, glibc 2.42) predated a NixOS update (Mesa 26.3.1, `libgallium` needs
+      `GLIBC_2.43`): on Wayland/Mesa `SDL_CreateWindow(SDL_WINDOW_OPENGL)` failed with "Could not
+      get EGL display" and `gl_renderer_init()` silently took the `SDL_Renderer` 800x600 fallback.
+      `make` saw no source change, so `tools/update.sh` never relinked; `nix-shell` already had
+      glibc 2.44 / sdl2-compat 2.32.74 / FFmpeg 9.0.2. Headless replays (`offscreen` -> NVIDIA EGL)
+      still got GL and passed.
+- [x] Fix: `$(BUILD_DIR)/build_env.stamp` (compiler path + version + all flags) as a prerequisite
+      of every object/test/link -> a changed environment rebuilds everything once. The fallback
+      logs `[GL] ERROR` with the SDL error and never saves settings (`F6`/`F11` pressed there had
+      persisted HD off / windowed); `tools/regress.sh` fails without the `[GL] OpenGL 3.3 Core` line.
+- [x] Verified: the old binary vs a fresh build on the real Wayland session (no GL vs GL); forced
+      EGL failure (`__EGL_VENDOR_LIBRARY_FILENAMES=/nonexistent.json`) -> message, replay FAIL,
+      settings untouched; runtime builds warning-free against FFmpeg 9 / gcc 16.
