@@ -4,6 +4,14 @@ All notable changes to the **Moorhuhn Adventure 2: Der Fluch des Goldes — Nati
 
 ---
 
+## [v5.7.1 — NixOS: Remaster Back After a System Update] (2026-12-08)
+
+### Fixes
+- **Small Window Without the Remaster After a NixOS Update**: `./play.sh` builds the game inside `nix-shell`, which uses the system's current nixpkgs. After a NixOS system update the build environment had new libraries, but nothing in the source had changed, so the game was not rebuilt: it kept the old glibc, which cannot load the updated graphics driver (Mesa 26.3 needs glibc 2.43). Without OpenGL the game silently started in its emergency 800×600 window: low resolution, no HD, no `F1` menu. The build now notices when the compiler or libraries change and rebuilds everything once on the next launch (a few minutes at most).
+- **The Emergency Mode Says So**: if OpenGL still cannot be started, the game prints why (`[GL] ERROR: …` with the driver's message) and how to fix it. It also no longer saves settings in this mode: hotkeys like `F6`/`F11` pressed while trying to get the picture back used to switch HD off or fullscreen off for good, without any visible effect at the time.
+
+---
+
 ## [v5.7.0 — Readable Dialogs: Darker Boxes, Lines Until Click] (2026-11-30)
 
 ### New
